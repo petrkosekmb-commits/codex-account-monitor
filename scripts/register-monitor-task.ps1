@@ -13,7 +13,8 @@ if ($existingTask -and @($existingTask.Actions | Where-Object { $_.Arguments -li
 $shellPath=Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\native\powershell\pwsh.exe'
 if (-not (Test-Path -LiteralPath $shellPath)) { $shellPath=(Get-Command pwsh -ErrorAction Stop).Source }
 $userName=[Security.Principal.WindowsIdentity]::GetCurrent().Name
-$action=New-ScheduledTaskAction -Execute $shellPath -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -File "'+$hostScript+'" -DataPath "'+$resolvedData+'" -Port '+$Port) -WorkingDirectory $monitorRoot
+$hiddenLauncher=Join-Path $PSScriptRoot 'run-monitor-hidden.vbs'
+$action=New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\wscript.exe') -Argument ('//B //Nologo "'+$hiddenLauncher+'" "'+$shellPath+'" -NoProfile -NonInteractive -WindowStyle Hidden -File "'+$hostScript+'" -DataPath "'+$resolvedData+'" -Port '+$Port) -WorkingDirectory $monitorRoot
 $principal=New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive -RunLevel Limited
 $trigger=New-ScheduledTaskTrigger -AtLogOn -User $userName
 $watchdog=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)

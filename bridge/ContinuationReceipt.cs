@@ -30,7 +30,7 @@ internal static class ContinuationReceipt
     internal static async Task<ChatResumeState> SendOnceAsync(SwitchChat chat,
         Func<Task<JsonElement>> send,Func<DesktopThreadState?> read,
         Func<Task<bool>> targetMatches,Func<Task> wait,Action<Exception> diagnostic,
-        CancellationToken cancellation=default)
+        CancellationToken cancellation=default, Action<string>? received=null)
     {
         try
         {
@@ -43,7 +43,11 @@ internal static class ContinuationReceipt
                turn.TryGetProperty("status",out var status)&&status.ValueKind==JsonValueKind.String)
             {
                 var state=status.GetString() switch { "inProgress"=>ChatResumeState.Resumed,"completed"=>ChatResumeState.Completed,_=>(ChatResumeState?)null };
-                if(state is ChatResumeState confirmed)return await targetMatches()?confirmed:ChatResumeState.Unconfirmed;
+                if(state is ChatResumeState confirmed)
+                {
+                    received?.Invoke(id.GetString()!);
+                    return await targetMatches()?confirmed:ChatResumeState.Unconfirmed;
+                }
             }
             throw new InvalidDataException("Continuation receipt is missing.");
         }

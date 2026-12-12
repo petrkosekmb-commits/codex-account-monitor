@@ -51,6 +51,10 @@ export async function automaticSwitch({state,switcher,save,switchAccount,now=Dat
     !(sourceStatus==='available'&&!source.error&&source.snapshot.checkedAt>witnessed.quotaFailedAt);
   if(!directFailure&&(source.error||sourceStatus==='stale'||sourceStatus==='unknown'))return pause('Stav právě používaného účtu není ověřený. Čekám na úspěšnou kontrolu; vyčerpání zatím nelze potvrdit.');
   if(!directFailure&&sourceStatus!=='exhausted'){setWaiting(null);return pause('Právě používaný účet nemá potvrzené vyčerpání limitu.');}
+  if(!directFailure&&source.snapshot.limits.windows.filter(w=>w.used>=100).every(w=>!w.resetsAt||w.resetsAt*1000<=now)){
+    setWaiting(null);
+    return pause('Termín obnovy uplynul. Čekám na nové ověření vyčerpání.');
+  }
   const window=directFailure?source.id+':usageFailure:'+resolved.thread.lastTurnId:source.id+':'+source.snapshot.limits.windows.filter(w=>w.used>=100).map(w=>w.key+'@'+w.resetsAt).join(',');
   auto.attempts??={};
   const queued=auto.waitingContinuation;
@@ -68,7 +72,19 @@ export async function automaticSwitch({state,switcher,save,switchAccount,now=Dat
   const selected=auto.waitingContinuation?queuedThread:resolved.thread;
   if((switcher.threads||[]).some(t=>(t.status==='active'||t.lastTurnStatus==='inProgress')&&t.id!==selected?.id))return pause('Více chatů je rozpracovaných. Přepnutí by přerušilo další práci; nejdřív ji dokonči.');
   if(!selected)return pause(resolved.reason);
-  const turnIdentity=selected.lastTurnId??selected.lastTurnStartedAtMs;
+  const turnIdentity=selected.lastTurnId;
+  if(!turnIdentity)return pause('Čekám na ověření konkrétní rozpracované úlohy.');
+  // A stale or deliberately stopped conversation is not permission to send a message.
+  const seen=auto.observedTurns[selected.id];
+  const lastChange=selected.lastTurnCompletedAtMs??seen?.failedAt??selected.lastTurnStartedAtMs;
+  const recent=Number.isFinite(lastChange)&&now-lastChange<=120000&&lastChange<=now+1000;
+  const active=selected.lastTurnStatus==='inProgress'||selected.status==='active';
+  const limited=selected.goal==='usageLimited'||selected.lastTurnErrorCode==='usageLimitExceeded';
+  if(!queued&&!directFailure&&!active&&!(limited&&recent))
+    return pause('Přerušení nelze přiřadit k aktuálnímu limitu. Pokračování vyžaduje ruční volbu.');
+  if(queued&&!active&&!limited&&!directFailure){setWaiting(null);return pause('Důvod přerušení se změnil. Zkontroluj chat.');}
+  if(auto.retry?.turnId===turnIdentity&&auto.retry.after>now)
+    return pause('Příprava se nezdařila. Vyčkám na další kontrolu bez odeslání zprávy.');
   const attemptKey=JSON.stringify([window,selected.id,turnIdentity]);
   const legacyAttempt=auto.attempts[window];
   // A legacy record has no turn identity. Only demonstrably newer work may pass.
@@ -99,10 +115,19 @@ export async function automaticSwitch({state,switcher,save,switchAccount,now=Dat
     await save();return false;
   }
   try{
-    await switchAccount(target.id,selected.id);
+    const result=await switchAccount(target.id,selected.id,false,selected.lastTurnId);
+    if(result?.code==='not_dispatched')throw Object.assign(new Error('Příprava zastavena'),{code:result.code});
+    auto.retry=null;
     if(state.lastSwitch?.status!=='complete')throw new Error('Přepnutí nebylo potvrzeno.');
     auto.status='waiting';auto.message='Účet byl přepnut; čekám na další potvrzené vyčerpání.';
-  }catch{
+  }catch(error){
+    if(error.code==='not_dispatched'){
+      delete auto.attempts[attemptKey];
+      const count=auto.retry?.turnId===turnIdentity?auto.retry.count+1:1;
+      auto.retry={turnId:turnIdentity,count,after:now+Math.min(300000,30000*2**Math.min(count-1,4))};
+      changed=true;
+      return pause('Přepnutí ještě nezačalo. Automatika znovu ověří účty i rozpracovanou úlohu.');
+    }
     auto.enabled=false;auto.status='error';auto.message='Přepnutí nebylo ověřené. Automatika se vypnula; zkontroluj Codex a připravený přechod.';
   }
   recordAutomationDecision(state,switcher,auto.message,Date.now());

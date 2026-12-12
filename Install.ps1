@@ -1,10 +1,12 @@
-if(-not(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bridge\publish\CodexSwitch.exe'))){throw 'Chybi sestaveny pomocnik. Nejdriv spustte bridge\Build.ps1. / Build the helper first.'}
+param([string]$StageOnlyPath)
 $ErrorActionPreference = 'Stop'
+if(-not(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bridge\publish\CodexSwitch.exe'))){throw 'Chybi sestaveny pomocnik. Nejdriv spustte bridge\Build.ps1 nebo pouzijte kompletni Windows balicek.'}
 $catalogRoot = Join-Path $env:LOCALAPPDATA 'CodexAccountMonitorTools'
+if ($StageOnlyPath) { $catalogRoot = $StageOnlyPath }
 $installPath = Join-Path $catalogRoot 'plugins\account-monitor'
 if (Test-Path -LiteralPath $catalogRoot) { throw 'Cil instalace uz existuje; neprepisuji jej.' }
 New-Item -ItemType Directory -Path $installPath -Force | Out-Null
-$entries = @('account-health.mjs','state-writer.mjs','config.mjs','accounts.example.json','LICENSE','account-state.mjs','app.mjs','core.mjs','rpc.mjs','server.mjs','switcher.mjs','switch-flow.mjs','automatic-switch.mjs','automation-history.mjs','current-chat.mjs','index.html','package.json','README.md','THIRD_PARTY_NOTICES.md','OVERENI.md','Spustit-prehled.ps1','Spustit-prehled.cmd','.mcp.json','.codex-plugin','scripts','tests')
+$entries = @('favicon.svg','account-health.mjs','automation-history.mjs','state-writer.mjs','current-chat.mjs','accounts.example.json','LICENSE','config.mjs','account-state.mjs','app.mjs','core.mjs','rpc.mjs','server.mjs','switcher.mjs','switch-flow.mjs','automatic-switch.mjs','index.html','package.json','README.md','THIRD_PARTY_NOTICES.md','OVERENI.md','Spustit-prehled.ps1','Spustit-prehled.cmd','.mcp.json','.codex-plugin','scripts','tests')
 foreach ($entry in $entries) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry) -Destination $installPath -Recurse }
 foreach ($entry in $entries) {
     $sourceItem = Get-Item -LiteralPath (Join-Path $PSScriptRoot $entry)
@@ -15,7 +17,7 @@ foreach ($entry in $entries) {
     }
 }
 New-Item -ItemType Directory -Path (Join-Path $installPath 'bridge') -Force | Out-Null
-foreach($entry in @('SwitchRecovery.cs','ContinuationReceipt.cs','MonitorOwnership.cs','credential-tests','Program.cs','ChatTitle.cs','AccountErrors.cs','DesktopLaunch.cs','DesktopClose.cs','AccountSwitchBridge.csproj','Build.ps1','LICENSE-codex-switch.txt','.gitignore','compat','tests','publish')) {
+foreach($entry in @('ContinuationReceipt.cs','MonitorOwnership.cs','SwitchPreflight.cs','SwitchPreparation.cs','SwitchRecovery.cs','credential-tests','desktop-relay','Program.cs','ChatTitle.cs','AccountErrors.cs','DesktopClose.cs','DesktopLaunch.cs','AccountSwitchBridge.csproj','Build.ps1','.gitignore','LICENSE-codex-switch.txt','compat','tests','publish')) {
     $from=Join-Path (Join-Path $PSScriptRoot 'bridge') $entry
     if(Test-Path -LiteralPath $from){Copy-Item -LiteralPath $from -Destination (Join-Path $installPath 'bridge') -Recurse}
 }
@@ -23,6 +25,7 @@ $marketplaceDir = Join-Path $catalogRoot '.agents\plugins'
 New-Item -ItemType Directory -Path $marketplaceDir -Force | Out-Null
 $catalog = @{ name='codex-account-overview-public'; owner=@{name='Account Monitor contributors'}; plugins=@(@{name='account-monitor';source=@{source='local';path='./plugins/account-monitor'};policy=@{installation='AVAILABLE';authentication='ON_INSTALL'};category='Productivity'}) }
 [IO.File]::WriteAllText((Join-Path $marketplaceDir 'marketplace.json'),($catalog|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
+if ($StageOnlyPath) { return }
 $cli = Join-Path $env:USERPROFILE '.codex\plugins\.plugin-appserver\codex.exe'
 & $cli plugin marketplace add $catalogRoot --json
 if ($LASTEXITCODE -ne 0) { throw 'Registrace katalogu selhala.' }

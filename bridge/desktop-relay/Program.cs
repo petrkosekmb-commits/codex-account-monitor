@@ -14,10 +14,12 @@ internal static class Program
         try
         {
             var config = JsonSerializer.Deserialize<Bootstrap>(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "CodexMonitorRelay.bootstrap.json")), new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw new InvalidDataException();
-            var native = Path.GetFullPath(config.NativeExecutable);
-            if (!File.Exists(native) || string.Equals(native, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
             var home = RelayProtocol.CanonicalHome(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"));
-            var desktop = OperatingSystem.IsWindows() && RelayProtocol.IsStdioServer(args) && string.Equals(home, RelayProtocol.CanonicalHome(config.Home), StringComparison.OrdinalIgnoreCase) && ParentImage.Matches(config.DesktopExecutable);
+            var parent = OperatingSystem.IsWindows() && RelayProtocol.IsStdioServer(args) &&
+                string.Equals(home, RelayProtocol.CanonicalHome(config.Home), StringComparison.OrdinalIgnoreCase)
+                ? ParentImage.Read() : null;
+            var (desktop, native) = ParentImage.Resolve(parent, config.DesktopExecutable, config.NativeExecutable);
+            if (!File.Exists(native) || string.Equals(native, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
             var start = new ProcessStartInfo(native) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8 };
             foreach (var arg in args) start.ArgumentList.Add(arg);
             using var child = Process.Start(start) ?? throw new IOException();
@@ -274,22 +276,77 @@ internal sealed class Relay(Process native, string home) : IDisposable
     public void Dispose() { stop.Cancel(); stop.Dispose(); }
 }
 
-internal static class ParentImage
+internal sealed record ParentImage(string Executable, string? CodexPackageRoot)
 {
+    internal const string CodexPackageFamily = "OpenAI.Codex_2p2nqsd0c76g0";
+    private const uint QueryLimitedInformation = 0x1000;
+
     [StructLayout(LayoutKind.Sequential)] private struct BasicInfo { public nint Reserved1, Peb, Reserved2, Reserved3, Pid, ParentPid; }
     [DllImport("ntdll.dll")] private static extern int NtQueryInformationProcess(nint process, int informationClass, ref BasicInfo info, int size, out int returnLength);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern nint OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool QueryFullProcessImageName(nint process, uint flags, StringBuilder name, ref int size);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int GetPackageFamilyName(nint process, ref uint length, StringBuilder family);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int GetPackageFullName(nint process, ref uint length, StringBuilder fullName);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int GetPackagePathByFullName(string fullName, ref uint length, StringBuilder path);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(nint handle);
-    public static bool Matches(string expected)
+
+    public static ParentImage? Read()
     {
+        using var current = Process.GetCurrentProcess();
         var info = new BasicInfo();
-        if (NtQueryInformationProcess(Process.GetCurrentProcess().Handle, 0, ref info, Marshal.SizeOf<BasicInfo>(), out _) != 0) return false;
-        var handle = OpenProcess(0x1000, false, checked((int)info.ParentPid));
-        if (handle == 0) return false;
-        try { var name = new StringBuilder(32768); var size = name.Capacity; return QueryFullProcessImageName(handle, 0, name, ref size) && string.Equals(Path.GetFullPath(expected), Path.GetFullPath(name.ToString()), StringComparison.OrdinalIgnoreCase); }
+        if (NtQueryInformationProcess(current.Handle, 0, ref info, Marshal.SizeOf<BasicInfo>(), out _) != 0) return null;
+        var handle = OpenProcess(QueryLimitedInformation, false, checked((int)info.ParentPid));
+        if (handle == 0) return null;
+        try
+        {
+            var name = new StringBuilder(32768);
+            var size = name.Capacity;
+            return QueryFullProcessImageName(handle, 0, name, ref size)
+                ? new ParentImage(name.ToString(), ReadCodexPackageRoot(handle)) : null;
+        }
         finally { CloseHandle(handle); }
     }
+
+    private static string? ReadCodexPackageRoot(nint handle)
+    {
+        var family = new StringBuilder(256);
+        uint size = (uint)family.Capacity;
+        if (GetPackageFamilyName(handle, ref size, family) != 0 ||
+            !string.Equals(family.ToString(), CodexPackageFamily, StringComparison.OrdinalIgnoreCase)) return null;
+
+        var fullName = new StringBuilder(256);
+        size = (uint)fullName.Capacity;
+        if (GetPackageFullName(handle, ref size, fullName) != 0) return null;
+
+        // Bind the executable and bundled CLI to the package identified by Windows
+        // for this parent process, including when a Store update changes its root.
+        var root = new StringBuilder(32768);
+        size = (uint)root.Capacity;
+        return GetPackagePathByFullName(fullName.ToString(), ref size, root) == 0 ? root.ToString() : null;
+    }
+
+    internal static (bool Desktop, string NativeExecutable) Resolve(ParentImage? parent, string configuredDesktop, string configuredNative)
+    {
+        var fallbackNative = Path.GetFullPath(configuredNative);
+        if (parent is null) return (false, fallbackNative);
+
+        var executable = Path.GetFullPath(parent.Executable);
+        if (parent.CodexPackageRoot is { } packageRoot)
+        {
+            var app = Path.Combine(Path.GetFullPath(packageRoot), "app");
+            if (SamePath(executable, Path.Combine(app, "ChatGPT.exe")) ||
+                SamePath(executable, Path.Combine(app, "Codex.exe")))
+            {
+                var bundledNative = Path.Combine(app, "resources", "codex.exe");
+                return File.Exists(bundledNative) ? (true, bundledNative) : (false, fallbackNative);
+            }
+        }
+
+        return (SamePath(executable, Path.GetFullPath(configuredDesktop)), fallbackNative);
+    }
+
+    private static bool SamePath(string first, string second) =>
+        string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
 }
 
 internal sealed class KillOnCloseJob : IDisposable

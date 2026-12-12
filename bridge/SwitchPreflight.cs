@@ -28,6 +28,18 @@ internal static class SwitchPreflight
         }
     }
 
+    internal static void RequireCapacity(UsageSnapshot? usage, DateTimeOffset now)
+    {
+        var bucket = usage?.Buckets.FirstOrDefault(b => b.Id == "codex");
+        var windows = new[] { bucket?.Primary, bucket?.Secondary }.OfType<UsageWindow>().ToArray();
+        if (usage == null || usage.CheckedAt < now.AddMinutes(-2) || usage.CheckedAt > now.AddSeconds(5) ||
+            usage.OrdinaryUsageAllowed == false || bucket == null || bucket.SpendControlReached == true ||
+            !string.IsNullOrEmpty(bucket.LimitState) || windows.Length == 0 ||
+            windows.Any(w => !double.IsFinite(w.UsedPercent) || w.UsedPercent is < 0 or >= 100 ||
+                w.ResetsAt <= now.ToUnixTimeSeconds()))
+            throw new SwitchPreconditionException("Cílový účet nemá čerstvě ověřený volný limit. Přepnutí se zastavilo.");
+    }
+
     internal static void ValidateTarget(string? error)
     {
         if (error != null)

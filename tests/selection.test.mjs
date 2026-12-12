@@ -11,9 +11,9 @@ test('dashboard has no chat picker or pinned-chat configuration',()=>{
  assert.match(script,/state\.continuation/);
 });
 
-function clickContext(continuation){
+function clickContext(continuation,accountOnlyAllowed=false){
  const button={dataset:{switch:'2'}},requests=[],error={textContent:'',scrollIntoView(){}};
- const context=vm.createContext({continuation,actionError:'',switchRequestPending:false,draw(){},document:{querySelectorAll:()=>[button]},$:()=>error,api:async(...args)=>requests.push(args),update:async()=>{}});
+ const context=vm.createContext({state:{accountOnlyAllowed},continuation,actionError:'',switchRequestPending:false,draw(){},document:{querySelectorAll:()=>[button]},$:()=>error,api:async(...args)=>requests.push(args),update:async()=>{}});
  const line=script.split('\n').find(l=>l.includes("document.querySelectorAll('button[data-switch]')"));
  vm.runInContext(line,context);
  return {button,requests,error};
@@ -29,7 +29,7 @@ test('missing or blocked current chat never reaches switch API',async()=>{
 test('manual switch leaves current-chat resolution to the server',async()=>{
  const c=clickContext({threadId:'a',title:'Práce A',reason:''});await c.button.onclick();
  assert.equal(c.requests.length,1);
- assert.deepEqual(JSON.parse(JSON.stringify(c.requests[0])),['switch','POST',{id:2}]);
+ assert.deepEqual(JSON.parse(JSON.stringify(c.requests[0])),['switch','POST',{id:2,accountOnly:false,expectedThread:'a'}]);
 });
 
 test('automation toggle does not persist an old chat',async()=>{
@@ -42,9 +42,14 @@ test('automation toggle does not persist an old chat',async()=>{
 
 test('disabled switch shows reason for each blocking condition',()=>{
  const rule=script.split('\n').find(l=>l.includes('const manualSwitchReason='))+'\n'+script.split('\n').find(l=>l.includes('const switchReason='));
- const base={switchRequestPending:false,current:false,sw:{ready:true,desktop:true},s:{email:'target@example.com',connected:true},state:{},continuation:{threadId:'a',reason:''},date:()=> 'later'};
+ const base={switchRequestPending:false,current:false,sw:{ready:true,desktop:true},s:{email:'target@example.com',connected:true,availability:{status:'available'}},state:{},continuation:{threadId:'a',reason:''},date:()=> 'later'};
  for(const patch of [{s:{email:'target@example.com',connected:true,error:'retry',refreshHealth:{nextAttemptAt:1}}},{state:{refreshing:true}},{continuation:{reason:'Čekám na stav rozpracovaného chatu.'}},{continuation:{}},{sw:{ready:false,desktop:false}},{sw:{ready:true,desktop:true,pending:{}}}]){
   const c=vm.createContext({...base,...patch});vm.runInContext(rule+';globalThis.reason=switchReason',c);assert.ok(c.reason.length>10);
  }
  const c=vm.createContext(base);vm.runInContext(rule+';globalThis.reason=switchReason',c);assert.equal(c.reason,'');
+});
+
+test('idle user can request account-only despite explanatory notice',async()=>{
+ const c=clickContext({reason:'Bez úlohy'},true);await c.button.onclick();
+ assert.deepEqual(JSON.parse(JSON.stringify(c.requests)),[['switch','POST',{id:2,accountOnly:true,expectedThread:null}]]);
 });

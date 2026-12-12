@@ -7,6 +7,11 @@ $env:ACCOUNT_MONITOR_PORT=[string]$Port
 $monitorNode=Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe'
 if(-not(Test-Path -LiteralPath $monitorNode)){$monitorNode=(Get-Command node -ErrorAction Stop).Source}
 New-Item -ItemType Directory -Path $monitorData -Force|Out-Null
+# Only one supervisor may restart this monitor. OS releases this lock even
+# when Task Scheduler terminates the host without running a finally block.
+try{
+    $monitorHostLock=[IO.File]::Open((Join-Path $monitorData 'host-owner.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+}catch [IO.IOException]{exit 0}
 $monitorApp=Join-Path $monitorRoot 'app.mjs'
 $monitorLastExit=$null
 for($monitorAttempt=0;$monitorAttempt -le 3;$monitorAttempt++){
@@ -42,7 +47,6 @@ for($monitorAttempt=0;$monitorAttempt -le 3;$monitorAttempt++){
     [IO.File]::WriteAllText((Join-Path $monitorData 'host-status.json'),(@{lastExitCode=$monitorExit;hostPid=$PID;retry=$monitorAttempt;at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
     $monitorProcess.Dispose()
     if($monitorExit -eq 0){exit 0}
-    # User-requested configuration reloads do not consume the crash retry budget.
     if($monitorExit -eq 75){$monitorAttempt=-1}
     if($monitorAttempt -lt 3){Start-Sleep -Seconds 3}
 }

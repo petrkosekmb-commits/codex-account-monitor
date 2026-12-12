@@ -10,6 +10,17 @@ internal static class PreflightRegression
             catch (SwitchPreconditionException e) { if (!e.Message.Contains(expected)) throw new Exception("Unexpected preflight diagnostic"); }
         }
         SwitchPreflight.Validate("source", "target", false, null);
+        var now=DateTimeOffset.UtcNow;
+        var usage=new UsageSnapshot {CheckedAt=now};
+        void Blocked() => Reject(()=>SwitchPreflight.RequireCapacity(usage,now),"volný limit");
+        Blocked();
+        var bucket=new UsageBucket {Id="codex",Primary=new UsageWindow {UsedPercent=15}};
+        usage.Buckets.Add(bucket);
+        SwitchPreflight.RequireCapacity(usage,now);
+        bucket.Secondary=new UsageWindow {UsedPercent=100}; Blocked();
+        bucket.Secondary=null; usage.OrdinaryUsageAllowed=false; Blocked();
+        usage.OrdinaryUsageAllowed=true; usage.CheckedAt=now.AddMinutes(-3); Blocked();
+        usage.CheckedAt=now; bucket.Primary.ResetsAt=now.ToUnixTimeSeconds()-1; Blocked();
         var idle=new SessionActivity(true,0,0,0,Queued:0,Goals:0);
         SwitchPreflight.ValidateIdle(idle,Array.Empty<DesktopThreadState>());
         foreach(var activity in new[]{idle with {Available=false},idle with {Queued=1},idle with {Queued=null},idle with {Goals=1},idle with {PausedQueued=1},idle with {PausedGoals=1}})

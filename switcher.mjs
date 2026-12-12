@@ -26,7 +26,7 @@ export class Switcher{
       if(m.fatal){fail();return;}
       if(m.notification){for(const l of this.listeners)l(m);return;}
       const p=this.pending.get(m.id);if(!p)return;clearTimeout(p.timer);this.pending.delete(m.id);
-      m.error?p.reject(new Error(m.error)):p.resolve(m.result);
+      m.error?p.reject(Object.assign(new Error(m.error),{code:m.code})):p.resolve(m.result);
     });
     return this;
   }

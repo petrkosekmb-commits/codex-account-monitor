@@ -121,7 +121,7 @@ test('isolated HTTP switch resolves the current chat from a fresh helper snapsho
             for(const account of view.accounts)account.current=account.email===args.email;
             const chat=view.threads.find(t=>t.id===args.threadId);
             if(args.accountOnly){if(args.threadId)throw new Error('Unexpected continuation');return view;} if(!chat)throw new Error('Wrong fixture chat');
-            chat.lastTurnId+='-continued';chat.lastTurnStatus='completed';chat.status='idle';
+            view.receipt={original:chat.lastTurnId,planId:'plan',turn:chat.lastTurnId+'-continued',message:'message'};chat.lastTurnId+='-continued';chat.lastTurnStatus='completed';chat.status='idle';
           }
           return view;
         }
@@ -153,16 +153,17 @@ test('isolated HTTP switch resolves the current chat from a fresh helper snapsho
     const restoreFixture=async()=>{
       fixture.ready=true;fixture.desktop=true;fixture.pending=null;delete fixture.statusDelayMs;delete fixture.switchDelayMs;
       fixture.threads=[thread(a,'completed',1),thread(b,'inProgress',2)];
-      for(const account of fixture.accounts){account.current=account.email===emails[0];delete account.error;}
+      for(const account of fixture.accounts){account.current=account.email===emails[0];delete account.error;account.raw.rateLimits.primary.usedPercent=10;}
       await writeFile(fixturePath,JSON.stringify(fixture));await post('refresh',{});
       await waitState(s=>!s.refreshing&&s.activeEmail===emails[0]&&s.switcher.ready&&s.switcher.desktop&&!s.switcher.pending);
     };
-    for(const changed of ['current','error','pending','desktop'])await t.test(`fresh preflight rechecks ${changed} before accepting a switch`,async()=>{
+    for(const changed of ['current','error','pending','desktop','quota'])await t.test(`fresh preflight rechecks ${changed} before accepting a switch`,async()=>{
       await restoreFixture();
       if(changed==='current')for(const account of fixture.accounts)account.current=account.email===emails[2];
       if(changed==='error')fixture.accounts[2].error='fixture auth failure';
       if(changed==='pending')fixture.pending={targetEmail:emails[2],chats:[{id:b}]};
       if(changed==='desktop')fixture.desktop=false;
+      if(changed==='quota')fixture.accounts[2].raw.rateLimits.primary.usedPercent=100;
       await writeFile(fixturePath,JSON.stringify(fixture));
       assert.equal((await post('switch',{id:3})).status,409);
       assert.equal((await calls()).filter(c=>c.method==='switch').length,2);

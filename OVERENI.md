@@ -1,3 +1,11 @@
+## Account Monitor 0.3.0
+
+Ruční volba bez rozpracované úlohy přepne pouze účet. Před zavřením aplikace se kontroluje cílový limit a původní úloha. Po návratu se ověřuje konkrétní pokračování podle potvrzení od aplikace. Při výpadku ověřování se opakuje jen čtení stavu. Při nejasném výsledku se zpráva znovu neposílá. Běžné kontroly a automatické přepínání nikdy neuplatňují reset.
+
+Při poklesu na 10 % se zobrazí připravené účty. Po více než 24 hodinách neúspěšných kontrol karta doporučí ověření přihlášení. Skrytí karty mění pouze zobrazení.
+
+Pro čistou instalaci použijte soubor Windows x64 ZIP a spusťte Install.ps1. Při aktualizaci nejprve zálohujte instalaci a zachovejte místní nastavení. Instalátor existující složku nepřepíše. Do instalačního archivu nepatří nastavení adaptéru konkrétního počítače.
+
 ## Oprava pripravy chatu bez nazvu / unnamed chat preparation
 
 CZ: Opraveno selhani SwitchTitle.Stamp pred zmenou uctu. Prepinani zachova presny overeny identifikator chatu a puvodni nazev, vcetne chybejiciho nazvu. Nazev se neopatruje datem ani nemení. Blokace nejednoznacne ulohy a cekajiciho schvaleni zustavaji. Regrese pouziva synteticky backend; skutecne predani touto verzi zatim neni overene.

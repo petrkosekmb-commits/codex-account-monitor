@@ -28,6 +28,7 @@ internal static class RelayTests
         }
         Check(RelayProtocol.IsStdioServer(new[] { "-c", "features.code_mode_host=true", "app-server", "--analytics-default-enabled", "-c", "foo=true" }), "desktop global config flags select relay");
         Check(!RelayProtocol.IsStdioServer(new[] { "app-server", "proxy" }) && !RelayProtocol.IsStdioServer(new[] { "app-server", "--listen", "ws://127.0.0.1:1234" }) && !RelayProtocol.IsStdioServer(new[] { "exec", "resume" }), "other commands stay passthrough");
+        TestDesktopResolution();
         var parameters = new { threadId = ThreadId, clientUserMessageId = Guid.NewGuid().ToString(), input = new[] { new { type = "text", text = "Continue", text_elements = Array.Empty<object>() } } };
         RelayProtocol.Validate("turn/start", JsonSerializer.SerializeToElement(parameters));
         var rejected = false;
@@ -80,6 +81,36 @@ internal static class RelayTests
         finally { if (!process.HasExited) process.Kill(true); Directory.Delete(home); }
         return 0;
     }
+    private static void TestDesktopResolution()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "relay-update-" + Guid.NewGuid().ToString("N"));
+        var oldDesktop = Path.Combine(root, "1.0", "app", "ChatGPT.exe");
+        var oldNative = Path.Combine(root, "1.0", "app", "resources", "codex.exe");
+        var newPackage = Path.Combine(root, "2.0");
+        var newApp = Path.Combine(newPackage, "app");
+        var newDesktop = Path.Combine(newApp, "ChatGPT.exe");
+        var newNative = Path.Combine(newApp, "resources", "codex.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(newNative)!);
+        try
+        {
+            File.WriteAllBytes(newNative, []);
+            Check(ParentImage.Resolve(new ParentImage(newDesktop, newPackage), oldDesktop, oldNative) ==
+                (true, newNative), "verified Store update uses its bundled CLI even with obsolete configured paths");
+            Check(ParentImage.Resolve(new ParentImage(newDesktop, null), oldDesktop, oldNative) ==
+                (false, oldNative), "an executable name alone cannot authorize a desktop connection");
+            Check(ParentImage.Resolve(new ParentImage(Path.Combine(root, "other", "ChatGPT.exe"), newPackage), oldDesktop, oldNative) ==
+                (false, oldNative), "a package identity does not authorize an executable outside that package");
+            Check(ParentImage.Resolve(new ParentImage(oldDesktop, null), oldDesktop, oldNative) ==
+                (true, oldNative), "explicitly configured unpackaged desktop remains supported");
+            Check(ParentImage.Resolve(null, oldDesktop, oldNative) == (false, oldNative),
+                "ordinary CLI invocations do not create a desktop connection");
+            File.Delete(newNative);
+            Check(ParentImage.Resolve(new ParentImage(newDesktop, newPackage), oldDesktop, oldNative) ==
+                (false, oldNative), "verified package without bundled CLI cannot enable desktop control");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static void Check(bool condition, string label) { if (!condition) throw new Exception(label); Console.WriteLine("PASS " + label); }
     private static async Task Native()
     {

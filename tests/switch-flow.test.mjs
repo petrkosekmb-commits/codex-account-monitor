@@ -131,3 +131,22 @@ test('another active chat prevents continuation confirmation',async()=>{
  assert.equal(result.ok,false);
  assert.equal(state.lastSwitch.errorCode,'multiple_active_chats');
 });
+
+import {recoverConfirmation} from '../switch-flow.mjs';
+for(const mode of ['resume','different','no-receipt','read-gap','message-only'])test('bound continuation: '+mode,async()=>{
+ const state={},calls=[],receipt={planId:'plan',message:'msg',original:'old',turn:mode==='message-only'?null:'new'};
+ const request=async method=>{
+   calls.push(method);
+   if(mode==='read-gap'&&calls.length===2)throw Error('timeout');
+   return {receipt:mode==='no-receipt'?null:receipt,threads:[{id:'a',lastMessageId:'msg',lastTurnId:mode==='different'?'other':'new',status:'idle',lastTurnStatus:mode==='read-gap'&&calls.length===1?'inProgress':'completed'}]};
+ };
+ const result=await runSwitch({state,id:2,threadId:'a',resume:true,requireReceipt:true,beforeTurnId:'old',expectedPlan:'plan',request,apply(){},save:async()=>{},wait:async()=>{}});
+ assert.equal(result.ok,!['different','no-receipt'].includes(mode));assert.equal(calls.filter(x=>x!=='status').length,1);
+});
+test('read-only recovery binds account, plan, chat and turn after restart',()=>{
+ const state={slots:[{id:2,email:'b'}],lastSwitch:{id:2,status:'requested',requestedAt:100,threadId:'a',receipt:{planId:'plan',original:'old',message:'msg',turn:'new'}}};
+ const view={ready:true,desktop:true,accounts:[{email:'b',current:true}],threads:[{id:'a',lastTurnId:'new',status:'idle',lastTurnStatus:'completed'}]};
+ assert.equal(recoverConfirmation(state,{...view,pending:{}},200),false);
+ assert.equal(recoverConfirmation(state,{...view,accounts:[]},200),false);
+ assert.equal(recoverConfirmation(state,view,200),true);assert.equal(state.lastSwitch.status,'complete');
+});

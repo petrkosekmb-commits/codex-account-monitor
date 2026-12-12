@@ -5,7 +5,7 @@ const now=1800000000000;
 function setup(){
  const slot=(id,used)=>({id,email:`account${id}@example.com`,connected:true,snapshot:{checkedAt:now,limits:{known:true,windows:[{key:'primary',used,resetsAt:now/1000+3600}],credits:{hasCredits:false}}},history:[]});
  const state={activeEmail:'account1@example.com',slots:[slot(1,100),slot(2,50),slot(3,10),slot(4,100)],automation:{enabled:true,attempts:{}}};
- const switcher={ready:true,desktop:true,threads:[{id:'chat',status:'idle',lastTurnStatus:'failed',lastTurnStartedAtMs:now}]};
+ const switcher={ready:true,desktop:true,threads:[{id:'chat',status:'idle',lastTurnId:'sample',lastTurnStatus:'failed',lastTurnErrorCode:'usageLimitExceeded',lastTurnStartedAtMs:now}]};
  const calls=[];let saved=false;
  const options={state,switcher,now,save:async()=>{saved=true;},switchAccount:async(id,thread)=>{assert.ok(saved,'attempt saved before switching');calls.push([id,thread]);state.lastSwitch={status:'complete'};}};
  return {state,switcher,calls,options};
@@ -16,7 +16,22 @@ test('automatic switch from a confirmed exhausted source chooses most headroom a
 test('automatic switching stays off until explicitly enabled',async()=>{const x=setup();x.state.automation.enabled=false;await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);});
 test('stale or errored source is never proof of exhaustion',async()=>{for(const change of [s=>s.error='authentication failed',s=>s.snapshot.checkedAt=now-700000]){const x=setup();change(x.state.slots[0]);await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);}});
 test('pending approval or saved transition prevents automation',async()=>{for(const change of [s=>s.threads[0].waiting=true,s=>s.pending={accountApplied:false}]){const x=setup();change(x.switcher);await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);}});
-test('unfinished chat remains eligible after interruption and long quota wait',async()=>{for(const change of [s=>s.lastTurnStatus='interrupted',s=>s.lastTurnStartedAtMs=now-700000]){const x=setup();change(x.switcher.threads[0]);await automaticSwitch(x.options);assert.deepEqual(x.calls,[[3,'chat']]);}});
+test('old failure, user interruption or missing turn cannot trigger an automatic message',async()=>{
+ for(const change of [s=>{s.lastTurnStatus='interrupted';delete s.lastTurnErrorCode},s=>s.lastTurnStartedAtMs=now-700000,s=>delete s.lastTurnId,s=>s.lastTurnErrorCode='networkError']){
+   const x=setup();change(x.switcher.threads[0]);await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);
+ }
+});
+test('past reset waits for source verification',async()=>{
+ const x=setup();x.state.slots[0].snapshot.limits.windows[0].resetsAt=now/1000-1;
+ await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);
+});
+test('busy before dispatch releases attempt and backs off without disabling automation',async()=>{
+ const x=setup(),send=x.options.switchAccount;
+ x.options.switchAccount=async()=>{throw Object.assign(Error('busy'),{code:'not_dispatched'})};
+ await automaticSwitch(x.options);assert.equal(x.state.automation.enabled,true);assert.deepEqual(x.state.automation.attempts,{});
+ x.options.switchAccount=send;await automaticSwitch(x.options);assert.equal(x.calls.length,0);
+ x.options.now+=31000;await automaticSwitch(x.options);assert.equal(x.calls.length,1);
+});
 test('same exhausted window gets only one attempt across repeated checks',async()=>{const x=setup();await automaticSwitch(x.options);await automaticSwitch(x.options);assert.equal(x.calls.length,1);});
 test('unknown switch outcome disables automation without retry',async()=>{const x=setup();x.options.switchAccount=async()=>{x.calls.push('attempt');throw new Error('unknown');};await automaticSwitch(x.options);await automaticSwitch(x.options);assert.equal(x.state.automation.enabled,false);assert.equal(x.state.automation.status,'off');assert.equal(x.calls.length,1);});
 test('unverified targets are never selected and credits do not make an exhausted account available',async()=>{const x=setup();x.state.slots[1].error='bad';x.state.slots[2].snapshot.checkedAt=now-700000;x.state.slots[3].snapshot.limits.credits.hasCredits=true;await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);});
@@ -79,7 +94,7 @@ test('missing queued chat never redirects to a previously known old failure',asy
 
 for(const status of ['failed','completed','inProgress'])test(`new work in another chat cancels old queued continuation after ${status}`,async()=>{
  const x=waitingSetup();await automaticSwitch(x.options);later(x,45);x.state.slots[2].snapshot.limits.windows[0].used=10;
- x.switcher.threads.push({id:'other',lastTurnId:'new-turn',lastTurnStatus:status,status:status==='inProgress'?'active':'idle',lastTurnStartedAtMs:x.options.now-1000});
+ x.switcher.threads.push({id:'other',lastTurnId:'new-turn',lastTurnErrorCode:'usageLimitExceeded',lastTurnStatus:status,status:status==='inProgress'?'active':'idle',lastTurnStartedAtMs:x.options.now-1000});
  await automaticSwitch(x.options);assert.equal(x.calls.length,0);assert.equal(x.state.automation.waitingContinuation,null);
  await automaticSwitch(x.options);assert.deepEqual(x.calls,status==='completed'?[]:[[3,'other']]);
 });
@@ -134,7 +149,7 @@ test('discovery gap retains the failure transition of the exact running turn',as
  x.switcher.threads=[running,done];await automaticSwitch(x.options);
  x.switcher.threads=[];x.options.now+=1000;await automaticSwitch(x.options);
  x.state.automation=JSON.parse(JSON.stringify(x.state.automation));
- x.switcher.threads=[{...running,status:'systemError',lastTurnStatus:'failed'},done];
+ x.switcher.threads=[{...running,status:'systemError',lastTurnStatus:'failed',lastTurnErrorCode:'usageLimitExceeded'},done];
  x.state.slots[0].snapshot.limits.windows[0].used=100;x.options.now+=1000;
  await automaticSwitch(x.options);assert.deepEqual(x.calls,[[3,'chat']]);
 });

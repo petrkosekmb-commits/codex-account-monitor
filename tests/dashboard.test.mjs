@@ -30,8 +30,8 @@ function dashboard(waiting=false){
   const element=id=>{if(!elements.has(id))elements.set(id,{innerHTML:'',textContent:'',style:{},insertAdjacentHTML(_,s){this.innerHTML+=s;},scrollIntoView(){}});return elements.get(id);};
   const state={available:[3],slots:[{id:3,email:'target@example.com',connected:true,history:[],availability:{status:'available',label:'Dostupný'}}],activeEmail:'source@example.com',continuation:waiting?{reason:'Chat čeká na schválení nebo odpověď.'}:{threadId:'00000000-0000-0000-0000-000000000001',title:'Rozpracovaný chat',reason:''},switcher:{ready:true,desktop:true,threads:[{id:'00000000-0000-0000-0000-000000000001',title:'Čekající chat',status:'active',waiting}]}};
   const calls=[];
-  const context=vm.createContext({Intl,Date,setTimeout,document:{addEventListener:(type,fn)=>listeners[type]=fn,getElementById:element,querySelectorAll:s=>s.includes('data-switch')?buttons:[]},setInterval(){},fetch:async(url,options)=>{calls.push({url,options});return url==='/api/state'?{ok:true,json:async()=>state}:{ok:false,json:async()=>({error:'Ověřovací chyba'})};}});
-  vm.runInContext(script,context);
+  const context=vm.createContext({Intl,Date,setTimeout,document:{documentElement:{style:{setProperty(){}}},addEventListener:(type,fn)=>listeners[type]=fn,getElementById:element,querySelectorAll:s=>s.includes('data-switch')?buttons:[]},setInterval(){},fetch:async(url,options)=>{calls.push({url,options});return url==='/api/state'?{ok:true,json:async()=>state}:{ok:false,json:async()=>({error:'Ověřovací chyba'})};}});
+  vm.runInContext(script,context);vm.runInContext("hiddenEmails=[]",context);
   return {context,elements,buttons,calls,listeners,ready:()=>vm.runInContext('update()',context)};
 }
 
@@ -93,7 +93,7 @@ test('tlačítko odešle pouze účet, chyba přežije pravidelnou obnovu',async
   await d.buttons[0].onclick();
   const request=d.calls.find(c=>c.url==='/api/switch');
   assert.equal(request.options.method,'POST');
-  assert.deepEqual(JSON.parse(request.options.body),{id:3});
+  assert.deepEqual(JSON.parse(request.options.body),{id:3,accountOnly:false,expectedThread:'00000000-0000-0000-0000-000000000001'});
   await d.ready();assert.equal(d.elements.get('error').textContent,'Ověřovací chyba');
 });
 test('otevřená stránka obnoví oprávnění po restartu přehledu',async()=>{
@@ -194,3 +194,14 @@ test('reset confirmation cancellation never submits and acceptance identifies th
 });
 
 test('neoverene datum nevyvola odpocet konce predplatneho',async()=>{const d=dashboard();await d.ready();for(const stamp of [1,Date.now()+3600000,Date.now()+864000000]){const html=vm.runInContext('subscriptionInfo({subscription:{activeUntil:'+stamp+'}})',d.context);assert.doesNotMatch(html,/subscription-warning|Zbývá|Předplatné aktivní do/);assert.match(html,/není ověřené/);}});
+
+ test('hidden accounts disappear from cards and switching while their state remains intact',async()=>{
+ const d=dashboard();await d.ready();
+ vm.runInContext("hiddenEmails=['target@example.com'];draw()",d.context);
+ assert.doesNotMatch(d.elements.get('cards').innerHTML,/target@example.com/);
+ assert.doesNotMatch(d.elements.get('switcher').innerHTML,/data-switch="3"/);
+ assert.match(d.elements.get('visibilityOptions').innerHTML,/target@example.com/);
+ assert.equal(vm.runInContext('state.slots.length',d.context),1);
+ vm.runInContext("hiddenEmails=[];draw()",d.context);
+ assert.match(d.elements.get('cards').innerHTML,/target@example.com/);
+ });

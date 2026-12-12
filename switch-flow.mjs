@@ -3,8 +3,29 @@ function assertAccount(view,expectedEmail){
   if(expectedEmail&&!view.accounts?.some(a=>a.current&&a.email?.toLowerCase()===expectedEmail.toLowerCase()))
     throw failure('account_unconfirmed','Cílový účet nebyl po přepnutí potvrzený.');
 }
+// Only a receipt bound to this plan may identify a continuation after restart.
+export function receiptMatches(thread,receipt){
+  return !!receipt?.original && !!receipt.message && !!thread?.lastTurnId &&
+    thread.lastTurnId!==receipt.original &&
+    (receipt.turn ? receipt.turn===thread.lastTurnId : receipt.message===thread.lastMessageId);
+}
+export function recoverConfirmation(state,view,now=Date.now()){
+  const last=state.lastSwitch,proof=last?.receipt;
+  if(!proof?.planId||view?.pending||!view?.desktop||!view.ready||last.status==='complete'||
+    last.continuationStatus==='failed'||now-last.requestedAt>86400000)return false;
+  const target=state.slots.find(s=>s.id===last.id);
+  if(!target||!view.accounts?.some(a=>a.current&&a.email?.toLowerCase()===target.email.toLowerCase()))return false;
+  const t=view.threads?.find(t=>t.id===last.threadId);
+  if(!receiptMatches(t,proof)||view.threads.some(x=>x.waiting||x!==t&&(x.status==='active'||x.lastTurnStatus==='inProgress')))return false;
+  const done=t.status==='idle'&&t.lastTurnStatus==='completed';
+  const running=t.status==='active'&&t.lastTurnStatus==='inProgress'&&now-last.requestedAt>=90000;
+  if(!done&&!running)return false;
+  Object.assign(last,{status:'complete',phase:'Finished',accountStatus:'confirmed',continuationStatus:done?'completed':'running',confirmedTurnId:t.lastTurnId,verifiedAt:now});
+  delete last.error;delete last.errorCode;
+  return true;
+}
 // Only status reads may be retried. One shared budget bounds snapshot gaps.
-export async function verifyContinuation({view,threadId,request,apply,wait=ms=>new Promise(r=>setTimeout(r,ms)),samples=18,beforeTurnId,expectedEmail}){
+export async function verifyContinuation({view,threadId,request,apply,wait=ms=>new Promise(r=>setTimeout(r,ms)),samples=18,beforeTurnId,expectedEmail,receipt}){
   let gapBudget=30;
   const inspect=()=>{
     assertAccount(view,expectedEmail);
@@ -13,7 +34,14 @@ export async function verifyContinuation({view,threadId,request,apply,wait=ms=>n
       throw failure('multiple_active_chats','Po přepnutí je současně rozpracovaný další chat. Pokračování nebylo potvrzené.');
     return view.threads?.find(t=>t.id===threadId);
   };
-  const poll=async(ms)=>{await wait(ms);view=await request('status');apply(view);return inspect();};
+  const poll=async(ms)=>{
+    await wait(ms);
+    for(const delay of [5000,15000,30000,60000,null]){
+      try{view=await request('status');break;}
+      catch(error){if(delay===null)throw error;await wait(delay);}
+    }
+    apply(view);return inspect();
+  };
   let initial=inspect();
   while(gapBudget>0&&(!initial?.lastTurnId||(beforeTurnId&&initial.lastTurnId===beforeTurnId))){
     gapBudget--;initial=await poll(1000);
@@ -21,6 +49,7 @@ export async function verifyContinuation({view,threadId,request,apply,wait=ms=>n
   if(beforeTurnId&&initial?.lastTurnId===beforeTurnId)
     throw failure('new_turn_unconfirmed','Účet se změnil, ale nový tah pokračování není potvrzený. Další zpráva nebyla odeslána.');
   if(!initial?.lastTurnId)throw failure('snapshot_missing','Účet se změnil, ale pokračování vybraného chatu není doložené. Ověř chat ručně.');
+  if(receipt&&!receiptMatches(initial,receipt))throw failure('receipt_mismatch','Nová zpráva v chatu neodpovídá tomuto přechodu. Pokračování se neopakuje.');
   const turnId=initial.lastTurnId;
   for(let i=0;i<=samples;i++){
     let thread=inspect();
@@ -38,9 +67,9 @@ export async function verifyContinuation({view,threadId,request,apply,wait=ms=>n
   }
 }
 
-export async function runSwitch({state,id,threadId,resume,accountOnly=false,request,apply,save,now=Date.now,wait,beforeTurnId,expectedEmail}){
+export async function runSwitch({state,id,threadId,resume,accountOnly=false,request,apply,save,now=Date.now,wait,beforeTurnId,expectedEmail,expectedPlan,requireReceipt=false}){
   if(state.lastSwitch)state.switchHistory=[...(state.switchHistory??[]),{...state.lastSwitch}].slice(-20);
-  state.lastSwitch={id,threadId,requestedAt:now(),status:'requested',phase:'Preparing',accountStatus:'unconfirmed',continuationStatus:'unconfirmed'};
+  state.lastSwitch={id,threadId,sourceId:state.slots?.find(s=>s.email.toLowerCase()===state.activeEmail?.toLowerCase())?.id,requestedAt:now(),status:'requested',phase:'Preparing',accountStatus:'unconfirmed',continuationStatus:'unconfirmed'};
   try{
     await save();
     const result=await request(resume?'resume':'switch',threadId);
@@ -50,14 +79,18 @@ export async function runSwitch({state,id,threadId,resume,accountOnly=false,requ
       state.lastSwitch={...state.lastSwitch,status:'complete',phase:'Finished',accountStatus:'confirmed',continuationStatus:'not_requested'};
       return {ok:true};
     }
-    state.lastSwitch={...state.lastSwitch,phase:'VerifyingContinuation',accountStatus:expectedEmail?'confirmed':'unconfirmed'};await save();
-    const confirmation=await verifyContinuation({view:result,threadId,request,apply,wait,beforeTurnId,expectedEmail});
+    const receipt=result.receipt??state.lastSwitch.receipt;
+    if(requireReceipt&&(!receipt?.planId||!receipt.original||!receipt.message||receipt.original!==beforeTurnId||
+        (expectedPlan&&expectedPlan!==receipt.planId)||result.pending))
+      throw failure('receipt_missing','Chybí potvrzení původního přechodu. Ověř stav chatu.');
+    state.lastSwitch={...state.lastSwitch,receipt,phase:'VerifyingContinuation',accountStatus:expectedEmail?'confirmed':'unconfirmed'};await save();
+    const confirmation=await verifyContinuation({view:result,threadId,request,apply,wait,beforeTurnId,expectedEmail,receipt});
     state.lastSwitch={...state.lastSwitch,status:'complete',phase:'Finished',continuationStatus:confirmation.status,confirmedTurnId:confirmation.turnId};
     return {ok:true};
   }catch(error){
     state.lastSwitch={...state.lastSwitch,status:'error',error:error.message,errorCode:error.code??'switch_unconfirmed',continuationStatus:error.code==='continuation_failed'?'failed':error.code==='approval_pending'?'waiting':'unconfirmed'};
     if(error.code==='account_unconfirmed')state.lastSwitch.accountStatus='unconfirmed';
     try{apply(await request('status'));}catch{}
-    return {ok:false};
+    return {ok:false,code:error.code};
   }finally{await save();}
 }

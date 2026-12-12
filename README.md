@@ -1,3 +1,11 @@
+## Account Monitor 0.3.0
+
+Ruční volba bez rozpracované úlohy přepne pouze účet. Před zavřením aplikace se kontroluje cílový limit a původní úloha. Po návratu se ověřuje konkrétní pokračování podle potvrzení od aplikace. Při výpadku ověřování se opakuje jen čtení stavu. Při nejasném výsledku se zpráva znovu neposílá. Běžné kontroly a automatické přepínání nikdy neuplatňují reset.
+
+Při poklesu na 10 % se zobrazí připravené účty. Po více než 24 hodinách neúspěšných kontrol karta doporučí ověření přihlášení. Skrytí karty mění pouze zobrazení.
+
+Pro čistou instalaci použijte soubor Windows x64 ZIP a spusťte Install.ps1. Při aktualizaci nejprve zálohujte instalaci a zachovejte místní nastavení. Instalátor existující složku nepřepíše. Do instalačního archivu nepatří nastavení adaptéru konkrétního počítače.
+
 ## 0.2.27 - ruční přepnutí bez rozpracovaného chatu
 
 Pokud jsou načtené chaty dokončené nebo prázdné, ruční tlačítko změní pouze účet. Neodešle pokračování a výsledek to výslovně uvede. Před zavřením desktopu se znovu ověřují úlohy, fronty a čekající schválení. Nedokončený přechod bez pokračování lze obnovit ze stejného uloženého plánu. Automatika nadále vyžaduje doloženou nedokončenou úlohu; samotné vyčerpání není důkazem, který dokončený chat znovu spustit.
@@ -47,7 +55,7 @@ Požadavky: Windows, Codex desktop a místní CLI, Node.js 20+, PowerShell 7 a .
 
 Veřejná edice obsahuje pouze čtyři ukázkové adresy. Vlastní seznam má přednost v místním souboru accounts.json v datové složce; obsahuje objekt s polem accounts se čtyřmi různými adresami. Při zastaveném monitoru lze adresu nahradit nebo účty přeskládat. Verze 0.2.7 nejprve zálohuje původní stav do místní složky backups, zachová historii podle identity a nový účet založí bez starých limitů. Automatika se při změně seznamu vypne. Vyřazené přihlášení zůstává chráněné místně pro případ návratu, ale účet se nekontroluje ani nenabízí k přepnutí. Nedokončený přechod nejprve dokončete s původním seznamem. Provozní data jsou v %USERPROFILE%\Codex\account-monitor. Přihlašovací údaje součástí zdrojů nejsou.
 
-Spusťte bridge/Build.ps1, potom Install.ps1 a Spustit-prehled.cmd. Zdrojový ZIP neobsahuje sestavené binární soubory; sestavení je nutné. Skript ověřuje otisk připnutých zdrojů codex-switch a spouští 20 regresních kontrol. Přehled: http://127.0.0.1:55162. Účty se připojují oficiálním přihlášením v prohlížeči.
+Spusťte bridge/Build.ps1, potom Install.ps1 a Spustit-prehled.cmd. Zdrojový ZIP neobsahuje sestavené binární soubory; sestavení je nutné. Skript ověřuje otisk připnutých zdrojů codex-switch a spouští 20 regresních kontrol. Přehled: http://127.0.0.1:55163. Účty se připojují oficiálním přihlášením v prohlížeči.
 
 ## Přehled a přepínání
 

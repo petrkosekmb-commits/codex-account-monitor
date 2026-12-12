@@ -1,6 +1,6 @@
 {
-  "name": "kosek-account-monitor",
-  "version": "0.2.29",
+  "name": "codex-account-monitor",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
