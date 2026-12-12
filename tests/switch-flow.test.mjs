@@ -150,3 +150,37 @@ test('read-only recovery binds account, plan, chat and turn after restart',()=>{
  assert.equal(recoverConfirmation(state,{...view,accounts:[]},200),false);
  assert.equal(recoverConfirmation(state,view,200),true);assert.equal(state.lastSwitch.status,'complete');
 });
+
+import {confirmAccountLaunch,finishAccountLaunch} from '../switch-flow.mjs';
+function launchCase(){
+ const state={slots:[{id:1,email:'a'}],lastSwitch:{id:1,phase:'Launching',status:'error',accountApplied:true,error:'failed'}};
+ const view={ready:true,desktop:true,pending:{phase:'Launching',id:'plan',accountApplied:true,targetEmail:'a',chats:[]},accounts:[{email:'a',current:true}]};
+ return {state,view};
+}
+test('0.3.0 manual reopen acknowledges only the exact pending launch without a new switch',async()=>{
+ const {state,view}=launchCase(),calls=[];
+ const result=await confirmAccountLaunch(state,view,async(method,args)=>{
+   calls.push([method,args]);return {...view,pending:null,receipt:{accountOnly:true,planId:'plan'}};
+ },async()=>{});
+ assert.deepEqual(calls,[['confirm-launch',{expectedPlan:'plan'}]]);
+ assert.equal(result.pending,null);assert.equal(state.lastSwitch.status,'complete');
+ assert.equal(state.lastSwitch.continuationStatus,'not_requested');assert.ok(!state.lastSwitch.error);
+ assert.equal(await confirmAccountLaunch(state,view,()=>assert.fail(),async()=>{}),null);
+});
+for(const what of ['offline','wrong-account','unapplied','chat','plan','phase','mismatch'])test('no launch acknowledgement for '+what,async()=>{
+ const {state,view}=launchCase();
+ if(what==='offline')view.desktop=false;
+ if(what==='wrong-account')view.accounts[0].current=false;
+ if(what==='unapplied')view.pending.accountApplied=false;
+ if(what==='chat')view.pending.chats.push({id:'c'});
+ if(what==='plan')state.lastSwitch.planId='other';
+ if(what==='phase')view.pending.phase='Resuming';
+ if(what==='mismatch')view.pending.targetEmail='b';
+ assert.equal(await confirmAccountLaunch(state,view,()=>assert.fail(),async()=>{}),null);
+});
+test('acknowledgement lost after durable save does not restart app or send continuation',async()=>{
+ const {state,view}=launchCase();
+ await assert.rejects(confirmAccountLaunch(state,view,async()=>{throw Error('offline')},async()=>{}));
+ assert.equal(finishAccountLaunch(state,view),false);
+ assert.equal(finishAccountLaunch(state,{...view,pending:null}),true);
+});

@@ -21,6 +21,18 @@ internal static class PreflightRegression
         bucket.Secondary=null; usage.OrdinaryUsageAllowed=false; Blocked();
         usage.OrdinaryUsageAllowed=true; usage.CheckedAt=now.AddMinutes(-3); Blocked();
         usage.CheckedAt=now; bucket.Primary.ResetsAt=now.ToUnixTimeSeconds()-1; Blocked();
+        var launchOnly=new AccountSwitchPlan{TargetAccountKey="target",AccountApplied=true,Phase=SwitchPhase.Launching};
+        if(!SwitchRecovery.CanFinishLaunch(launchOnly,launchOnly.Id,"target",true,true)||
+            SwitchRecovery.CanFinishLaunch(launchOnly,launchOnly.Id,"other",true,true)||
+            SwitchRecovery.CanFinishLaunch(launchOnly,Guid.NewGuid().ToString(),"target",true,true)||
+            SwitchRecovery.CanFinishLaunch(launchOnly,launchOnly.Id,"target",false,true)||
+            SwitchRecovery.CanFinishLaunch(launchOnly,launchOnly.Id,"target",true,false))throw new Exception("launch evidence");
+        launchOnly.AccountApplied=false;
+        if(SwitchRecovery.CanFinishLaunch(launchOnly,launchOnly.Id,"target",true,true))throw new Exception("not applied");
+        launchOnly.AccountApplied=true;
+        launchOnly.Chats.Add(new SwitchChat());
+        if(SwitchRecovery.CanFinishLaunch(launchOnly,launchOnly.Id,"target",true,true))throw new Exception("chat cannot be acknowledged");
+        Console.WriteLine("PASS launch confirmation requires exact applied account-only plan and live desktop");
         var idle=new SessionActivity(true,0,0,0,Queued:0,Goals:0);
         SwitchPreflight.ValidateIdle(idle,Array.Empty<DesktopThreadState>());
         foreach(var activity in new[]{idle with {Available=false},idle with {Queued=1},idle with {Queued=null},idle with {Goals=1},idle with {PausedQueued=1},idle with {PausedGoals=1}})

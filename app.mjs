@@ -10,7 +10,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {EMAILS,record,sameEmail,view,availability,weeklyLimitExhausted} from './core.mjs';
 import {Rpc} from './rpc.mjs';
 import {Switcher,bridgeInstalled} from './switcher.mjs';
-import {runSwitch,recoverConfirmation} from './switch-flow.mjs';
+import {runSwitch,recoverConfirmation,confirmAccountLaunch,finishAccountLaunch} from './switch-flow.mjs';
 import {automaticSwitch} from './automatic-switch.mjs';
 import {currentChat,continuationView,accountOnlyAllowed} from './current-chat.mjs';
 import {observeAccountHealth} from './account-health.mjs';
@@ -51,7 +51,7 @@ if(bridgeInstalled()){
       if(m.notification==='loginUrl'&&login){login.url=m.url;login.status='waiting';}
       if(m.notification==='switchProgress'&&switching){
         const receipt=m.planId&&m.message?{planId:m.planId,message:m.message,original:m.original,turn:m.turn}:state.lastSwitch?.receipt;
-        state.lastSwitch={...state.lastSwitch,phase:m.phase,accountApplied:m.accountApplied,receipt};void save().catch(()=>{});}
+        state.lastSwitch={...state.lastSwitch,phase:m.phase,accountApplied:m.accountApplied,planId:m.planId??state.lastSwitch?.planId,receipt};void save().catch(()=>{});}
     });
   }catch{switcherError='Pomocník přepínání neprošel kontrolou nebo se nespustil.';}
 }
@@ -60,11 +60,20 @@ function save(){const copy=JSON.stringify({...state,refreshing:false},null,2);sa
 function profileHome(id){const email=state.slots.find(s=>s.id===id).email.toLowerCase();return join(DATA,'profiles',createHash('sha256').update(email).digest('hex').slice(0,24));}
 async function query(rpc){const {account}=await rpc.request('account/read',{refreshToken:false});if(account?.type!=='chatgpt'||!account.email)throw new Error('Chybí přihlášení účtu ChatGPT.');const raw=await rpc.request('account/rateLimits/read');return {account,raw};}
 async function withRpc(home,fn){const rpc=new Rpc(home);live.add(rpc);try{await rpc.start();return await fn(rpc);}finally{live.delete(rpc);rpc.close();}}
+async function reconcileLaunch(){
+  if(!switcherView?.desktop)return;
+  if(finishAccountLaunch(state,switcherView)){await save();return;}
+  if(switcherView.pending?.phase!=='Launching')return;
+  try{
+    const confirmed=await confirmAccountLaunch(state,switcherView,(method,args)=>switcher.request(method,args,10000),save);
+    if(confirmed){switcherView=confirmed;applySwitcherView();switcherError=null;}
+  }catch{switcherError='Čekám na ověření spuštěné aplikace. Účet se znovu nepřepne.';}
+}
 async function refresh(allowResetCredits=false){
   if(busy||login?.bridge||login?.rpc)return;busy=true;state.refreshing=true;
   try{
     if(switcher){
-      try{switcherView=await switcher.request('refresh',{allowResetCredits});applySwitcherView();switcherError=null;}
+      try{switcherView=await switcher.request('refresh',{allowResetCredits});applySwitcherView();switcherError=null;await reconcileLaunch();}
       catch{switcherError='Účty nebo spojení s aplikací se nepodařilo ověřit.';for(const s of state.slots)if(s.connected)s.error=switcherError;}
       await save();return;
     }
@@ -132,7 +141,7 @@ async function cancelLogin(){
   if(old?.bridge){try{await switcher.request('cancel',{},10000);}catch{}return;}
   if(old?.rpc){if(old.loginId)try{await old.rpc.request('account/login/cancel',{loginId:old.loginId},5000);}catch{}live.delete(old.rpc);old.rpc.close();}
 }
-function publicView(){const result=view(state);result.version='0.3.0';result.standby=state.automation?.enabled?state.standby:null;result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
+function publicView(){const result=view(state);result.version='0.3.1';result.standby=state.automation?.enabled?state.standby:null;result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
   result.automationHistory=publicAutomationHistory(state.automationHistory);
   result.switcher={installed:!!switcher,ready:!!switcherView?.ready,desktop:!!switcherView?.desktop,error:switcherError,switching,
     threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.accountOnlyAllowed=!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
@@ -304,7 +313,10 @@ const statusTimer=setInterval(async()=>{if(switcher&&!busy&&!switching){try{
     const snapshot=await switcher.request('status',{},5000);
     if(busy||switching)return;
     switcherView=snapshot;
-    if(recoverConfirmation(state,snapshot))await save();
+    if(!login?.bridge&&!login?.rpc&&(snapshot.pending?.phase==='Launching'||state.lastSwitch?.confirmingLaunch)){
+      busy=true;
+      try{await reconcileLaunch();}finally{busy=false;}
+    }else if(recoverConfirmation(state,snapshot))await save();
   }catch{if(busy||switching)return;switcherView=null;switcherError='Spojení s pomocníkem není ověřené.';}}},5000);
 async function stop(exitCode=0){if(stopping)return;stopping=true;clearInterval(timer);clearInterval(statusTimer);clearInterval(automaticTimer);switcher?.close();for(const rpc of live)rpc.close();server.close();await saveTail.catch(()=>{});await unlink(lockPath).catch(()=>{});await unlink(join(DATA,'runtime.json')).catch(()=>{});process.exit(exitCode);}
 process.on('SIGINT',()=>stop());process.on('SIGTERM',()=>stop());

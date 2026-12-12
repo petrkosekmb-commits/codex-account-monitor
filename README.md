@@ -1,3 +1,7 @@
+## Account Monitor 0.3.1
+
+Při přepnutí bez chatu se Codex spustí bez odkazu na vlákno. Pokud se aplikaci nepodaří otevřít, monitor po krátké prodlevě znovu ověří, zda běží, a může ji ještě jednou spustit. Rozběhnutou aplikaci pod správným účtem rozpozná i po ručním otevření. Potvrdí pouze přechod bez chatu, u kterého už byla změna účtu provedena. Neodesílá přitom žádnou zprávu. Při další aktualizaci se nečinná stránka přehledu sama načte znovu.
+
 ## Account Monitor 0.3.0
 
 Ruční volba bez rozpracované úlohy přepne pouze účet. Před zavřením aplikace se kontroluje cílový limit a původní úloha. Po návratu se ověřuje konkrétní pokračování podle potvrzení od aplikace. Při výpadku ověřování se opakuje jen čtení stavu. Při nejasném výsledku se zpráva znovu neposílá. Běžné kontroly a automatické přepínání nikdy neuplatňují reset.

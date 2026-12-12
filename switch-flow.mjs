@@ -94,3 +94,34 @@ export async function runSwitch({state,id,threadId,resume,accountOnly=false,requ
     return {ok:false,code:error.code};
   }finally{await save();}
 }
+
+// Finish only an already applied, chat-free launch. Never dispatch a switch or a turn.
+export async function confirmAccountLaunch(state,view,request,save){
+  const plan=view?.pending,last=state.lastSwitch;
+  if(!view?.ready||!view.desktop||!plan?.id||!plan.accountApplied||plan.phase!=='Launching'||
+     !Array.isArray(plan.chats)||plan.chats.length||last?.phase!=='Launching'||!last.accountApplied||
+     last.threadId||last.status==='complete'||(last.planId&&last.planId!==plan.id))return null;
+  const target=state.slots.find(s=>s.id===last.id)?.email?.toLowerCase();
+  const matches=v=>v?.ready&&v.desktop&&v.accounts?.some(a=>a.current&&a.email?.toLowerCase()===target);
+  if(!target||target!==plan.targetEmail?.toLowerCase()||!matches(view))return null;
+  // Save the exact intent before acknowledging so recovery can survive process loss.
+  last.planId=plan.id;last.confirmingLaunch=true;await save();
+  const result=await request('confirm-launch',{expectedPlan:plan.id});
+  if(!matches(result)||result.pending||result.receipt?.planId!==plan.id||!result.receipt.accountOnly)
+    throw Error('Spuštění není potvrzené.');
+  finishAccountLaunch(state,result);
+  await save();
+  return result;
+}
+export function finishAccountLaunch(state,view){
+  const last=state.lastSwitch;
+  if(!last?.confirmingLaunch||!last.planId||last.phase!=='Launching'||last.threadId||!last.accountApplied||
+    view?.pending||!view?.desktop||!view.ready)return false;
+  const target=state.slots.find(s=>s.id===last.id)?.email?.toLowerCase();
+  if(!target||!view.accounts?.some(a=>a.current&&a.email?.toLowerCase()===target))return false;
+  Object.assign(last,{phase:'Finished',status:'complete',accountStatus:'confirmed',
+    continuationStatus:'not_requested',verifiedAt:Date.now(),recoveredLaunch:true});
+  delete last.confirmingLaunch;delete last.error;delete last.errorCode;
+  if(state.automation?.enabled)state.automation.message='Spuštění Codexu pod cílovým účtem bylo ověřeno.';
+  return true;
+}

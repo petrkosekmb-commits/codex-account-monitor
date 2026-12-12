@@ -205,3 +205,16 @@ test('neoverene datum nevyvola odpocet konce predplatneho',async()=>{const d=das
  vm.runInContext("hiddenEmails=[];draw()",d.context);
  assert.match(d.elements.get('cards').innerHTML,/target@example.com/);
  });
+
+test('new server version reloads once, never during a pending click or launch',async()=>{
+ const d=dashboard();await d.ready();let n=0;
+ const values=new Map();
+ Object.assign(d.context,{sessionStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)},location:{reload(){n++}}});
+ const go=expr=>vm.runInContext(expr,d.context);
+ go("reloadForVersion({version:UI_VERSION})");
+ go("reloadForVersion({version:'later',switcher:{switching:true}})");
+ go("switchRequestPending=true;reloadForVersion({version:'later'});switchRequestPending=false");
+ assert.equal(n,0);
+ go("reloadForVersion({version:'later'});reloadForVersion({version:'later'})");
+ assert.equal(n,1);
+});

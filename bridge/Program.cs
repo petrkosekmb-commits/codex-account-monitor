@@ -108,6 +108,25 @@ internal static class Program
                 await Service.SynchronizeCurrentAsync(ct);
                 await Task.WhenAll(Service.Accounts.Where(a=>AllowedEmail(a.Email)).Select(a=>Service.RefreshAccountAsync(a.Key,ct,allowResetCredits:allowResets)));
             }
+            else if(method=="confirm-launch")
+            {
+                // Acknowledgement only. Never close, launch, write an account or start a turn here.
+                var expected=msg.GetProperty("expectedPlan").GetString();
+                await Service.SynchronizeCurrentAsync(ct);
+                var current=await Service.CurrentAccountKeyAsync(ct);
+                var running=RuntimeLocator.IsDesktopRunning(Service.Installation.DesktopPath);
+                var connected=Sessions.Current.Available;
+                lock(Vault.SyncRoot)
+                {
+                    var plan=Vault.Data.PendingSwitch;
+                    if(!SwitchRecovery.CanFinishLaunch(plan,expected,current,running,connected))
+                        throw new SwitchPreconditionException("Samostatné spuštění zatím nelze potvrdit.");
+                    Vault.Data.PendingSwitch=null;
+                    try { Vault.Save(); }
+                    catch { Vault.Data.PendingSwitch=plan; throw; }
+                    receipt=new {planId=expected,accountOnly=true};
+                }
+            }
             else if(method=="manual-reset")
             {
                 if(!msg.TryGetProperty("confirmed",out var confirmed)||confirmed.ValueKind!=JsonValueKind.True)throw new InvalidOperationException();
@@ -179,7 +198,7 @@ internal static class Program
                     plan=>Send(new{notification="switchProgress",phase=plan.Phase.ToString(),accountApplied=plan.AccountApplied,planId=plan.Id,original=plan.Chats.FirstOrDefault()?.OriginalTurnId,message=plan.Chats.FirstOrDefault()?.ContinueMessageId,turn=backend.ReceiptTurn}),
                     e=>e is DesktopCloseException?e.Message:e is TimeoutException?"Codex včas nepotvrdil zavření nebo otevření chatu. Zkontroluj jeho stav.":"Operace přepnutí selhala; případný neověřený požadavek na pokračování neopakuj naslepo.");
                 dispatched=true;
-                var plan=method=="resume"?Vault.Data.PendingSwitch:await SwitchPreparation.PrepareAsync(backend,target.Key,DateTimeOffset.UtcNow,p=>{lock(Vault.SyncRoot){Vault.Data.PendingSwitch=p;Vault.Save();}Send(new{notification="switchProgress",phase=p.Phase.ToString(),accountApplied=p.AccountApplied});},ct,source,accountOnly);
+                var plan=method=="resume"?Vault.Data.PendingSwitch:await SwitchPreparation.PrepareAsync(backend,target.Key,DateTimeOffset.UtcNow,p=>{lock(Vault.SyncRoot){Vault.Data.PendingSwitch=p;Vault.Save();}Send(new{notification="switchProgress",phase=p.Phase.ToString(),accountApplied=p.AccountApplied,planId=p.Id});},ct,source,accountOnly);
                 if(plan==null||plan.TargetAccountKey!=target.Key)throw new SwitchPreconditionException("Uložený přechod neodpovídá vybranému účtu. Pokračování nebylo odesláno.");
                 try
                 {
@@ -190,12 +209,13 @@ internal static class Program
                 catch
                 {
                     // Reopen after a failed transition; never resend continuation here.
-                    if(OperatingSystem.IsWindows())
+                    if(OperatingSystem.IsWindows() && plan.Phase!=SwitchPhase.Launching)
                     {
                         try
                         {
                             if(!RuntimeLocator.IsDesktopRunning(Service.Installation.DesktopPath))
-                                Process.Start(DesktopLaunch.Create(Service.Installation.DesktopPath,plan.Chats.FirstOrDefault()?.Id))?.Dispose();
+                                Process.Start(plan.Chats.Count==0 ? DesktopLaunch.AccountOnly(Service.Installation.DesktopPath)
+                                    : DesktopLaunch.Create(Service.Installation.DesktopPath,plan.Chats.Single().Id))?.Dispose();
                         }
                         catch { /* Retain the original diagnostic and saved checkpoint. */ }
                     }
@@ -281,14 +301,25 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
     public Task ApplyAccountAsync(string key,string? source,CancellationToken c)=>Backend.ApplyAccountAsync(key,source,c);
     public async Task LaunchDesktopAsync(CancellationToken c)
     {
-        if(OperatingSystem.IsWindows()&&!RuntimeLocator.IsDesktopRunning(Service.Installation.DesktopPath))
+        if(OperatingSystem.IsWindows())
         {
-            string? firstChat;
-            lock(Service.Vault.SyncRoot)firstChat=Service.Vault.Data.PendingSwitch?.Chats.FirstOrDefault()?.Id;
-            // Deliver the route in the initial launch. A second process can arrive
-            // before the new desktop has registered its window/deep-link handler.
-            Process.Start(DesktopLaunch.Create(Service.Installation.DesktopPath,firstChat))?.Dispose();
-            await Sessions.WaitForDiscoveryAsync(c);
+            var path=Service.Installation.DesktopPath;
+            ProcessStartInfo ResolveLaunch()
+            {
+                lock(Service.Vault.SyncRoot)
+                {
+                    var plan=Service.Vault.Data.PendingSwitch;
+                    if(plan==null||!plan.AccountApplied||plan.TargetAccountKey!=Target||
+                        plan.Phase!=SwitchPhase.Launching||plan.Chats.Count!=(AccountOnly?0:1))
+                        throw new InvalidDataException("Stav spuštění se změnil.");
+                    return AccountOnly ? DesktopLaunch.AccountOnly(path) : DesktopLaunch.Create(path,plan.Chats.Single().Id);
+                }
+            }
+            await DesktopLaunch.EnsureStartedAsync(
+                ()=>RuntimeLocator.IsDesktopRunning(path),
+                ()=>{using var process=Process.Start(ResolveLaunch())??throw new IOException("Codex se nespustil.");},
+                token=>Sessions.WaitForDiscoveryAsync(token),
+                async token=>{await Task.Delay(2500,token);Sessions.RestartDiscovery();},c);
             return;
         }
         await Backend.LaunchDesktopAsync(c);

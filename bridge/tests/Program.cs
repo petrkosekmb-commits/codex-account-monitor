@@ -45,6 +45,34 @@ var historyPatch=JsonSerializer.SerializeToElement(new {type="patches",revision=
 Check(paginated.Apply("chat","owner",historyPatch),"canonical history update requests a fresh snapshot");
 Check(!paginated.Read().Available,"incomplete history refresh cannot report ready");
 var exe=Environment.ProcessPath!;
+var normalStart=DesktopLaunch.AccountOnly(exe);
+Check(normalStart.ArgumentList.Count==0 && normalStart.Arguments=="" && !normalStart.UseShellExecute &&
+      normalStart.FileName==exe,"account-only opens desktop without a chat URL");
+foreach(var badId in new string?[]{null,"",Guid.Empty.ToString()})
+{
+    try{DesktopLaunch.Create(exe,badId);throw new Exception("missing chat accepted");}
+    catch(InvalidDataException){}
+}
+foreach(var mode in new[]{"running","slow","crash","start-error","persistent"})
+{
+    var alive=mode=="running";int launches=0,probes=0,delays=0;
+    try{
+        await DesktopLaunch.EnsureStartedAsync(()=>alive,()=>{
+            launches++;
+            if(mode=="start-error"&&launches==1)throw new IOException();
+            alive=true;
+        },token=>{
+            probes++;
+            if(mode=="persistent"||probes==1&&(mode=="slow"||mode=="crash")){
+                if(mode!="slow")alive=false;
+                throw new TimeoutException();
+            }
+            return Task.CompletedTask;
+        },token=>{delays++;return Task.CompletedTask;},CancellationToken.None);
+        Check(mode!="persistent","only verified desktop completes");
+    }catch(TimeoutException) when(mode=="persistent"){}
+    Check(launches==(mode=="running"?0:mode=="slow"?1:2)&&delays==(mode=="running"?0:1),"bounded desktop startup "+mode);
+}
 var launch=DesktopLaunch.Create(exe,"00000000-0000-0000-0000-000000000001");
 Check(launch.ArgumentList.SequenceEqual(new[]{"--single-argument","codex://threads/00000000-0000-0000-0000-000000000001"}),"cold launch carries the exact thread URL as one argument");
 Check(!launch.UseShellExecute,"desktop launch avoids shell command parsing");
