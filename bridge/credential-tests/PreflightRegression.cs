@@ -33,6 +33,25 @@ internal static class PreflightRegression
         launchOnly.Chats.Add(new SwitchChat());
         if(SwitchRecovery.CanFinishLaunch(launchOnly,launchOnly.Id,"target",true,true))throw new Exception("chat cannot be acknowledged");
         Console.WriteLine("PASS launch confirmation requires exact applied account-only plan and live desktop");
+        var stalled=new AccountSwitchPlan{TargetAccountKey="target",AccountApplied=true,Phase=SwitchPhase.Launching,
+            RequestedAt=now,Chats={new SwitchChat{Id="task",OriginalTurnId="old",ContinueMessageId="unsent",ResumeState=ChatResumeState.Pending}}};
+        var later=new DesktopThreadState("task","owner","active",false,null,null,"resumed","new","inProgress","manual",now.ToUnixTimeMilliseconds()+1000);
+        bool Retire(DesktopThreadState t,bool skip=false,string account="target",bool connected=true,string? planId=null)
+            => SwitchRecovery.CanRetireLaunch(stalled,planId??stalled.Id,account,true,connected,"task","old","unsent",new[]{t},skip);
+        if(!Retire(later)||Retire(later with{Waiting=true})||Retire(later with{Id="other"})||
+            Retire(later with{LastMessageId="unsent"})||Retire(later with{LastTurnId="old"})||
+            Retire(later with{LastTurnStartedAtMs=now.ToUnixTimeMilliseconds()})||
+            Retire(later with{LastTurnStartedAtMs=null})||Retire(later with{ResumeState=null})||
+            Retire(later,account:"wrong")||Retire(later,connected:false)||Retire(later,planId:Guid.NewGuid().ToString())||
+            !Retire(later with{LastTurnId="old"},true))throw new Exception("stalled launch evidence");
+        foreach(var uncertain in new[]{ChatResumeState.Sending,ChatResumeState.Unconfirmed,ChatResumeState.Failed}){
+            stalled.Chats[0].ResumeState=uncertain;
+            if(Retire(later)||Retire(later,true))throw new Exception("uncertain delivery cannot be retired");
+        }
+        stalled.Chats[0].ResumeState=ChatResumeState.Pending;
+        stalled.Phase=SwitchPhase.Resuming;
+        if(Retire(later)||Retire(later,true))throw new Exception("resuming cannot be discarded");
+        Console.WriteLine("PASS retire only exact unsent launch after later work or explicit skip");
         var idle=new SessionActivity(true,0,0,0,Queued:0,Goals:0);
         SwitchPreflight.ValidateIdle(idle,Array.Empty<DesktopThreadState>());
         foreach(var activity in new[]{idle with {Available=false},idle with {Queued=1},idle with {Queued=null},idle with {Goals=1},idle with {PausedQueued=1},idle with {PausedGoals=1}})

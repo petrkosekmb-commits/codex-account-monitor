@@ -21,7 +21,13 @@ internal static class DesktopLaunch
             try
             {
                 if(!running())start();
-                await waitReady(ct);
+                try { await waitReady(ct); }
+                catch(TimeoutException) when(attempt==1 && running())
+                {
+                    // One final discovery window for slow desktops. No relaunch or IPC reset.
+                    ct.ThrowIfCancellationRequested();
+                    await waitReady(ct);
+                }
                 if(!running())throw new TimeoutException("Codex byl během spuštění ukončen.");
                 return;
             }

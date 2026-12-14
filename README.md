@@ -1,3 +1,7 @@
+## Account Monitor 0.3.3
+
+Při pomalém připojení běžícího Codexu monitor ještě jednou vyčká na spojení. Pokud se účet už změnil, odesílání pokračování nezačalo a v původním chatu už mezitím proběhla nová práce, monitor po ověření účtu uzavře starý požadavek bez další zprávy. Pro ověřený účet s neodeslaným pokračováním lze zvolit Dokončit bez zprávy. Při nejistém odeslání zůstane ochrana proti opakování aktivní. Automatika se sama nezapíná.
+
 ## Account Monitor 0.3.2
 
 Po najetí myší nebo při výběru klávesnicí se dostupné tlačítko pro přepnutí účtu zvýrazní modře s bílým textem. Zelené tlačítko automatiky znamená, že je zapnutá, červené znamená vypnutou automatiku. Text tlačítka popisuje akci po kliknutí.

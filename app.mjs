@@ -10,7 +10,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {EMAILS,record,sameEmail,view,availability,weeklyLimitExhausted} from './core.mjs';
 import {Rpc} from './rpc.mjs';
 import {Switcher,bridgeInstalled} from './switcher.mjs';
-import {runSwitch,recoverConfirmation,confirmAccountLaunch,finishAccountLaunch} from './switch-flow.mjs';
+import {runSwitch,recoverConfirmation,confirmAccountLaunch,finishAccountLaunch,unsentLaunch,newerWork,retireLaunch,finishRetiredLaunch} from './switch-flow.mjs';
 import {automaticSwitch} from './automatic-switch.mjs';
 import {currentChat,continuationView,accountOnlyAllowed} from './current-chat.mjs';
 import {observeAccountHealth} from './account-health.mjs';
@@ -62,10 +62,12 @@ async function query(rpc){const {account}=await rpc.request('account/read',{refr
 async function withRpc(home,fn){const rpc=new Rpc(home);live.add(rpc);try{await rpc.start();return await fn(rpc);}finally{live.delete(rpc);rpc.close();}}
 async function reconcileLaunch(){
   if(!switcherView?.desktop)return;
-  if(finishAccountLaunch(state,switcherView)){await save();return;}
+  if(finishRetiredLaunch(state,switcherView)||finishAccountLaunch(state,switcherView)){await save();return;}
   if(switcherView.pending?.phase!=='Launching')return;
   try{
-    const confirmed=await confirmAccountLaunch(state,switcherView,(method,args)=>switcher.request(method,args,10000),save);
+    const request=(method,args)=>switcher.request(method,args,15000);
+    const confirmed=await retireLaunch(state,switcherView,request,save) ??
+      await confirmAccountLaunch(state,switcherView,request,save);
     if(confirmed){switcherView=confirmed;applySwitcherView();switcherError=null;}
   }catch{switcherError='Čekám na ověření spuštěné aplikace. Účet se znovu nepřepne.';}
 }
@@ -141,10 +143,10 @@ async function cancelLogin(){
   if(old?.bridge){try{await switcher.request('cancel',{},10000);}catch{}return;}
   if(old?.rpc){if(old.loginId)try{await old.rpc.request('account/login/cancel',{loginId:old.loginId},5000);}catch{}live.delete(old.rpc);old.rpc.close();}
 }
-function publicView(){const result=view(state);result.version='0.3.2';result.standby=state.automation?.enabled?state.standby:null;result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
+function publicView(){const result=view(state);result.version='0.3.3';result.standby=state.automation?.enabled?state.standby:null;result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
   result.automationHistory=publicAutomationHistory(state.automationHistory);
   result.switcher={installed:!!switcher,ready:!!switcherView?.ready,desktop:!!switcherView?.desktop,error:switcherError,switching,
-    threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.accountOnlyAllowed=!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
+    threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.switcher.canSkip=!switching&&unsentLaunch(state,switcherView);result.switcher.newerWork=newerWork(state,switcherView);result.accountOnlyAllowed=!switching&&!switcherView?.pending&&!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
 async function switchAccount(id,threadId,resume=false,expectedTurnId){
   if(!switcher||!switcherView?.ready||switching||busy||login?.bridge||login?.rpc)throw Object.assign(new Error('Přepínač není připravený nebo právě probíhá jiná operace.'),{code:'not_dispatched'});
   const slot=state.slots.find(s=>s.id===id);if(!slot?.connected)throw new Error('Nejdřív jednou přihlas vybraný účet.');
@@ -206,6 +208,21 @@ const server=http.createServer(async(req,res)=>{
       state.automation={enabled:options.enabled,attempts:state.automation?.attempts??{},status:options.enabled?'waiting':'off'};
       await save();return send(200,{ok:true});
     }
+    if(req.url==='/api/skip-launch'&&req.method==='POST'){
+      let body='';for await(const chunk of req){body+=chunk;if(body.length>1024)return send(413,{error:'Příliš dlouhý požadavek.'});}
+      const {expectedPlan,confirmed}=JSON.parse(body);
+      if(confirmed!==true||!expectedPlan)return send(400,{error:'Potvrď dokončení bez zprávy.'});
+      if(!switcher||busy||switching||autoBusy||login||stopping||switcherView?.pending?.id!==expectedPlan)
+        return send(409,{error:'Přechod se změnil nebo probíhá kontrola. Obnov přehled.'});
+      busy=true;
+      try{
+        const fresh=await switcher.request('status',{},5000);
+        const result=await retireLaunch(state,fresh,(method,args)=>switcher.request(method,args,15000),save,expectedPlan);
+        if(!result)return send(409,{error:'Nelze potvrdit cílový účet nebo neodeslanou zprávu.'});
+        switcherView=result;applySwitcherView();switcherError=null;
+        return send(200,{ok:true});
+      }finally{busy=false;}
+    }
     if(req.url==='/api/dismiss-switch'&&req.method==='POST'){
       if(!switcher||switching||busy)return send(409,{error:'Probíhá jiná operace.'});
       switcherView=await switcher.request('dismiss');applySwitcherView();await save();return send(200,{ok:true});
@@ -248,7 +265,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if((req.url==='/api/switch'||req.url==='/api/resume')&&req.method==='POST'){
       let body='';for await(const chunk of req){body+=chunk;if(body.length>1024)return send(413,{error:'Příliš dlouhý požadavek.'});}
-      const {id,accountOnly,expectedThread}=JSON.parse(body);let threadId;
+      const {id,accountOnly,expectedThread,expectedPlan}=JSON.parse(body);let threadId;
       if(!Number.isInteger(id)||id<1||id>4||threadId&& !/^[a-f0-9-]{36}$/i.test(threadId))return send(400,{error:'Neplatný účet nebo úloha.'});
       const rejectSwitch=async error=>{
         state.switchHistory=[...(state.switchHistory??[]),{id,threadId,requestedAt:Date.now(),status:'error',phase:'Rejected',accountApplied:false,error}].slice(-20);
@@ -261,6 +278,7 @@ const server=http.createServer(async(req,res)=>{
         if(req.url==='/api/switch'&&switcherView.pending)return 'Předchozí přechod čeká na vyřešení. Použij jeho obnovení nebo zrušení v horní části přehledu.';
         if(req.url==='/api/switch'&&(sameEmail(target.email,state.activeEmail)||target.error))return 'Vyber jiný účet s ověřeným přihlášením.';
         if(req.url==='/api/switch'&&availability(target).status!=='available')return 'Cílový účet nemá ověřený volný limit.';
+        if(req.url==='/api/resume'&&(!expectedPlan||expectedPlan!==switcherView.pending?.id||newerWork(state,switcherView)))return 'Přechod se změnil nebo už v chatu pokračuje nová práce. Obnov přehled.';
         if(req.url==='/api/resume'&&(!switcherView.pending?.chats||switcherView.pending.chats.length>1||!sameEmail(target.email,switcherView.pending.targetEmail)))return 'Připravený přechod nemá ověřený cílový účet a jediný chat.';
         return '';
       };
@@ -315,7 +333,7 @@ const statusTimer=setInterval(async()=>{if(switcher&&!busy&&!switching){try{
     const snapshot=await switcher.request('status',{},5000);
     if(busy||switching)return;
     switcherView=snapshot;
-    if(!login?.bridge&&!login?.rpc&&(snapshot.pending?.phase==='Launching'||state.lastSwitch?.confirmingLaunch)){
+    if(!login?.bridge&&!login?.rpc&&(snapshot.pending?.phase==='Launching'||state.lastSwitch?.confirmingLaunch||state.lastSwitch?.retiringLaunch)){
       busy=true;
       try{await reconcileLaunch();}finally{busy=false;}
     }else if(recoverConfirmation(state,snapshot))await save();

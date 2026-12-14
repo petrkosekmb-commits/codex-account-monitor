@@ -73,6 +73,11 @@ foreach(var mode in new[]{"running","slow","crash","start-error","persistent"})
     }catch(TimeoutException) when(mode=="persistent"){}
     Check(launches==(mode=="running"?0:mode=="slow"?1:2)&&delays==(mode=="running"?0:1),"bounded desktop startup "+mode);
 }
+int slowProbes=0,slowStarts=0;
+await DesktopLaunch.EnsureStartedAsync(()=>slowStarts>0,()=>slowStarts++,
+    ct=>++slowProbes<3?Task.FromException(new TimeoutException()):Task.CompletedTask,
+    ct=>Task.CompletedTask,CancellationToken.None);
+Check(slowProbes==3 && slowStarts==1,"late discovery waits without a second launch");
 var launch=DesktopLaunch.Create(exe,"00000000-0000-0000-0000-000000000001");
 Check(launch.ArgumentList.SequenceEqual(new[]{"--single-argument","codex://threads/00000000-0000-0000-0000-000000000001"}),"cold launch carries the exact thread URL as one argument");
 Check(!launch.UseShellExecute,"desktop launch avoids shell command parsing");

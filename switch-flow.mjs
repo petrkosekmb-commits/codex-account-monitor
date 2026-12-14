@@ -125,3 +125,53 @@ export function finishAccountLaunch(state,view){
   if(state.automation?.enabled)state.automation.message='Spuštění Codexu pod cílovým účtem bylo ověřeno.';
   return true;
 }
+
+// A newer turn supersedes a queued continuation. Never treat it as a receipt.
+function verifiedTarget(state,view){
+  const email=state.slots.find(s=>s.id===state.lastSwitch?.id)?.email?.toLowerCase();
+  const active=view?.accounts?.filter(a=>a.current);
+  return !!(view?.ready&&view.desktop&&email&&active?.length===1&&active[0].email?.toLowerCase()===email);
+}
+export function unsentLaunch(state,view){
+  const p=view?.pending,l=state.lastSwitch,r=l?.receipt,c=p?.chats?.[0];
+  return !!(p?.id&&p.accountApplied&&p.phase==='Launching'&&p.chats?.length===1&&
+    c?.state==='Pending'&&c.id&&c.originalTurnId&&c.continueMessageId&&
+    l?.phase==='Launching'&&l.accountApplied&&l.status!=='complete'&&l.planId===p.id&&l.threadId===c.id&&
+    r?.planId===p.id&&!r.turn&&r.original===c.originalTurnId&&r.message===c.continueMessageId&&
+    verifiedTarget(state,view)&&view.accounts.some(a=>a.current&&a.email.toLowerCase()===p.targetEmail?.toLowerCase()));
+}
+export function newerWork(state,view){
+  if(!unsentLaunch(state,view))return false;
+  const l=state.lastSwitch,threads=view.threads?.filter(t=>t.id===l.threadId);
+  if(threads?.length!==1)return false;
+  const t=threads[0];
+  return !!(!t.waiting&&t.resumeState==='resumed'&&t.lastTurnId&&t.lastTurnId!==l.receipt.original&&
+    t.lastMessageId&&t.lastMessageId!==l.receipt.message&&Number.isFinite(t.lastTurnStartedAtMs)&&
+    t.lastTurnStartedAtMs>l.requestedAt);
+}
+export function finishRetiredLaunch(state,view){
+  const l=state.lastSwitch,action=l?.retiringLaunch;
+  if(!['retire-launch','skip-launch'].includes(action)||!l.planId||l.planId!==l.receipt?.planId||
+     l.phase!=='Launching'||!l.accountApplied||!l.threadId||view?.pending||!verifiedTarget(state,view))return false;
+  const outcome=action==='skip-launch'?'skipped':'superseded';
+  Object.assign(l,{phase:'Finished',accountStatus:'confirmed',status:'complete',continuationStatus:outcome,verifiedAt:Date.now()});
+  delete l.retiringLaunch;delete l.error;delete l.errorCode;
+  if(state.automation?.status==='error'&&!state.automation.enabled){
+    state.automation.status='off';
+    state.automation.message='Účet byl ověřen. Pokračování se neodeslalo. Automatické přepínání zůstává vypnuté.';
+  }
+  return true;
+}
+export async function retireLaunch(state,view,request,save,skipPlan=null){
+  if(!unsentLaunch(state,view))return null;
+  const l=state.lastSwitch;
+  if(skipPlan===null?!newerWork(state,view):skipPlan!==l.planId)return null;
+  const action=skipPlan===null?'retire-launch':'skip-launch';
+  l.retiringLaunch=action;
+  await save();
+  const result=await request(action,{expectedPlan:l.planId,threadId:l.threadId,original:l.receipt.original,message:l.receipt.message});
+  if(result?.receipt?.planId!==l.planId||result.receipt.action!==action||!finishRetiredLaunch(state,result))
+    throw Error('Dokončení přechodu není ověřené.');
+  await save();
+  return result;
+}

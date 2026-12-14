@@ -111,7 +111,7 @@ internal static class Program
                 await Service.SynchronizeCurrentAsync(ct);
                 await Task.WhenAll(Service.Accounts.Where(a=>AllowedEmail(a.Email)).Select(a=>Service.RefreshAccountAsync(a.Key,ct,allowResetCredits:allowResets)));
             }
-            else if(method=="confirm-launch")
+            else if(method=="confirm-launch"||method=="retire-launch"||method=="skip-launch")
             {
                 // Acknowledgement only. Never close, launch, write an account or start a turn here.
                 var expected=msg.GetProperty("expectedPlan").GetString();
@@ -122,12 +122,17 @@ internal static class Program
                 lock(Vault.SyncRoot)
                 {
                     var plan=Vault.Data.PendingSwitch;
-                    if(!SwitchRecovery.CanFinishLaunch(plan,expected,current,running,connected))
-                        throw new SwitchPreconditionException("Samostatné spuštění zatím nelze potvrdit.");
+                    var accountOnly=method=="confirm-launch";
+                    var valid=accountOnly
+                        ? SwitchRecovery.CanFinishLaunch(plan,expected,current,running,connected)
+                        : SwitchRecovery.CanRetireLaunch(plan,expected,current,running,connected,
+                            msg.GetProperty("threadId").GetString(),msg.GetProperty("original").GetString(),
+                            msg.GetProperty("message").GetString(),Sessions.Threads,method=="skip-launch");
+                    if(!valid)throw new SwitchPreconditionException("Spuštění nebo stav přechodu zatím nelze potvrdit.");
                     Vault.Data.PendingSwitch=null;
                     try { Vault.Save(); }
                     catch { Vault.Data.PendingSwitch=plan; throw; }
-                    receipt=new {planId=expected,accountOnly=true};
+                    receipt=new {planId=expected,accountOnly,action=method};
                 }
             }
             else if(method=="manual-reset")
@@ -237,6 +242,7 @@ internal static class Program
                 PendingApprovalException=>"Codex hlásí čekání na schválení nebo odpověď uživatele. Nejdřív dokonči čekající požadavek v Codexu.",
                 IncompleteSwitchException=>"Účet nebo pokračování nejsou plně ověřené. Zkontroluj stav a případně obnov připravený přechod.",
                 OperationCanceledException=>"Operace byla zrušena nebo vypršel její čas. Zkontroluj aktuální účet.",
+                TimeoutException when Vault.Data.PendingSwitch?.Phase==SwitchPhase.Launching=>"Codex včas nepotvrdil spojení. Monitor dál ověřuje spuštění bez opakování zprávy.",
                 _=>"Přepnutí selhalo: "+FailureCode(e)+". Účet ani pokračování nejsou ověřené."
             };
             Send(new{id,error=message,code=method=="switch"&&!dispatched&&e is SwitchPreconditionException?"not_dispatched":null});
@@ -322,7 +328,7 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
                 ()=>RuntimeLocator.IsDesktopRunning(path),
                 ()=>{using var process=Process.Start(ResolveLaunch())??throw new IOException("Codex se nespustil.");},
                 token=>Sessions.WaitForDiscoveryAsync(token),
-                async token=>{await Task.Delay(2500,token);Sessions.RestartDiscovery();},c);
+                async token=>{await Task.Delay(2500,token);if(!Sessions.Current.Available)Sessions.RestartDiscovery();},c);
             return;
         }
         await Backend.LaunchDesktopAsync(c);

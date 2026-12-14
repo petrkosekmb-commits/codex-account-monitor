@@ -184,3 +184,66 @@ test('acknowledgement lost after durable save does not restart app or send conti
  assert.equal(finishAccountLaunch(state,view),false);
  assert.equal(finishAccountLaunch(state,{...view,pending:null}),true);
 });
+
+import {retireLaunch,finishRetiredLaunch,newerWork} from '../switch-flow.mjs';
+function stalledChat(){
+ const {state,view}=launchCase();
+ state.automation={status:'error',enabled:false};
+ Object.assign(state.lastSwitch,{threadId:'chat',requestedAt:100,planId:'plan',receipt:{planId:'plan',original:'original',message:'unsent',turn:null}});
+ view.pending.chats=[{id:'chat',state:'Pending',originalTurnId:'original',continueMessageId:'unsent'}];
+ view.threads=[{id:'chat',lastTurnId:'later',lastTurnStartedAtMs:150,lastMessageId:'manual',resumeState:'resumed'}];
+ return {state,view};
+}
+test('new user work retires only an unsent launch, without a switch or delivery claim',async()=>{
+ const {state,view}=stalledChat(),calls=[];
+ const result=await retireLaunch(state,view,async(action,args)=>{
+   calls.push([action,args]);return {...view,pending:null,receipt:{planId:'plan',action}};
+ },async()=>{});
+ assert.equal(result.pending,null);
+ assert.deepEqual(calls,[['retire-launch',{expectedPlan:'plan',threadId:'chat',original:'original',message:'unsent'}]]);
+ assert.equal(state.lastSwitch.accountStatus,'confirmed');
+ assert.equal(state.lastSwitch.continuationStatus,'superseded');
+ assert.equal(state.automation.enabled,false);
+ assert.equal(await retireLaunch(state,view,assert.fail,assert.fail),null);
+});
+for(const mode of ['unconfirmed','sending','wrong-plan','wrong-chat','wrong-target','offline','other-turn','same-message','waiting','same-turn','old','multiple','resuming','sent','no-owner','missing-time']){
+ test('do not retire: '+mode,async()=>{
+  const {state,view}=stalledChat(),c=view.pending.chats[0],t=view.threads[0];
+  if(mode==='unconfirmed')c.state='Unconfirmed';
+  if(mode==='sending')c.state='Sending';
+  if(mode==='wrong-plan')state.lastSwitch.receipt.planId='different';
+  if(mode==='wrong-chat')c.id='another';
+  if(mode==='wrong-target')view.accounts[0].email='wrong';
+  if(mode==='offline')view.desktop=false;
+  if(mode==='other-turn')c.originalTurnId='other';
+  if(mode==='same-message')t.lastMessageId='unsent';
+  if(mode==='waiting')t.waiting=true;
+  if(mode==='same-turn')t.lastTurnId='original';
+  if(mode==='old')t.lastTurnStartedAtMs=50;
+  if(mode==='multiple')view.pending.chats.push(c);
+  if(mode==='resuming')view.pending.phase='Resuming';
+  if(mode==='sent')state.lastSwitch.receipt.turn='later';
+  if(mode==='no-owner')t.resumeState=null;
+  if(mode==='missing-time')delete t.lastTurnStartedAtMs;
+  assert.equal(newerWork(state,view),false);
+  assert.equal(await retireLaunch(state,view,assert.fail,assert.fail),null);
+  if(['sending','unconfirmed','wrong-plan','wrong-target','sent','offline'].includes(mode))
+    assert.equal(await retireLaunch(state,view,assert.fail,assert.fail,'plan'),null);
+ });
+}
+test('manual skip needs the exact plan and never sends the queued message',async()=>{
+ const {state,view}=stalledChat();view.threads=[];
+ assert.equal(await retireLaunch(state,view,assert.fail,assert.fail,'other'),null);
+ await retireLaunch(state,view,async action=>{
+   assert.equal(action,'skip-launch');return {...view,pending:null,receipt:{planId:'plan',action}};
+ },async()=>{},'plan');
+ assert.equal(state.lastSwitch.continuationStatus,'skipped');
+});
+test('a lost acknowledgement only settles when the pending plan is gone on the target',async()=>{
+ const {state,view}=stalledChat();
+ await assert.rejects(retireLaunch(state,view,async()=>{throw Error('offline')},async()=>{}));
+ assert.equal(finishRetiredLaunch(state,view),false);
+ assert.equal(finishRetiredLaunch(state,{...view,pending:null,accounts:[]}),false);
+ assert.equal(finishRetiredLaunch(state,{...view,pending:null}),true);
+ assert.equal(state.lastSwitch.continuationStatus,'superseded');
+});
