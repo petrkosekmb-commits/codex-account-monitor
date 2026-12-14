@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {recordAutomationDecision,publicAutomationHistory} from '../automation-history.mjs';
-const fixture=()=>({activeEmail:'private@example.com',automation:{enabled:true},slots:[{id:1,email:'private@example.com',connected:true,error:'secret-error',history:[]}]});
+const fixture=()=>({activeEmail:'private-fixture',automation:{enabled:true},slots:[{id:1,email:'private-fixture',connected:true,error:'secret-error',history:[]}]});
 test('decision history omits secrets and chat identities, deduplicates and survives serialization',()=>{
  let s=fixture();const sw={ready:true,threads:[{id:'secret-id',title:'secret-title',waiting:true}]};
  assert.equal(recordAutomationDecision(s,sw,'waiting',100),true);
@@ -13,7 +13,7 @@ test('decision history omits secrets and chat identities, deduplicates and survi
  assert.equal(s.automationHistory.length,2);
 });
 test('account changes recorded even with same reason and history is bounded',()=>{
- const s=fixture();recordAutomationDecision(s,{},'waiting',1);s.activeEmail='another@example.com';recordAutomationDecision(s,{},'waiting',2);assert.equal(s.automationHistory.length,2);
+ const s=fixture();recordAutomationDecision(s,{},'waiting',1);s.activeEmail='another-fixture';recordAutomationDecision(s,{},'waiting',2);assert.equal(s.automationHistory.length,2);
  for(let i=0;i<1100;i++)recordAutomationDecision(s,{},i%2?'on':'off',i+3);
  assert.equal(s.automationHistory.length,1000);
  s.automation={enabled:false};assert.equal(s.automationHistory.length,1000);
@@ -24,7 +24,7 @@ test('public history rejects free text even inside allowed fields',()=>{
  assert.doesNotMatch(JSON.stringify(result),/do-not-copy/);assert.deepEqual(result[0].decision.slots,[{id:2,connected:true,error:false,reauth:false,availability:'unknown'}]);
 });
 test('history sanitizes reason and status contents, invalid slot ids and counts',()=>{
- const result=publicAutomationHistory([{at:1e100,decision:{reason:'private@example.com secret-token',sourceId:99,threadCount:-1,slots:[{id:99,availability:'secret-token'}]}}]);
+ const result=publicAutomationHistory([{at:1e100,decision:{reason:'private-fixture secret-token',sourceId:99,threadCount:-1,slots:[{id:99,availability:'secret-token'}]}}]);
  assert.doesNotMatch(JSON.stringify(result),/private|secret/);
  assert.equal(result[0].at,null);assert.equal(result[0].decision.sourceId,null);assert.equal(result[0].decision.threadCount,0);
  assert.equal(result[0].decision.slots[0].availability,'unknown');

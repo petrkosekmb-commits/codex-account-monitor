@@ -141,7 +141,7 @@ async function cancelLogin(){
   if(old?.bridge){try{await switcher.request('cancel',{},10000);}catch{}return;}
   if(old?.rpc){if(old.loginId)try{await old.rpc.request('account/login/cancel',{loginId:old.loginId},5000);}catch{}live.delete(old.rpc);old.rpc.close();}
 }
-function publicView(){const result=view(state);result.version='0.3.1';result.standby=state.automation?.enabled?state.standby:null;result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
+function publicView(){const result=view(state);result.version='0.3.2';result.standby=state.automation?.enabled?state.standby:null;result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
   result.automationHistory=publicAutomationHistory(state.automationHistory);
   result.switcher={installed:!!switcher,ready:!!switcherView?.ready,desktop:!!switcherView?.desktop,error:switcherError,switching,
     threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.accountOnlyAllowed=!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
@@ -216,6 +216,7 @@ const server=http.createServer(async(req,res)=>{
       const {id,expectedEmail}=input,email=typeof input.email==='string'?input.email.trim():'';
       const slot=state.slots.find(s=>s.id===id);
       if(!Number.isInteger(id)||!slot||!sameEmail(slot.email,expectedEmail))return send(409,{error:'Karta účtu se změnila. Obnov přehled.'});
+      if(!email.includes('@'))return send(400,{error:'Zadej platnou e-mailovou adresu.'});
       const nextAccounts=state.slots.map(s=>s.id===id?email:s.email);
       try{validateAccounts({accounts:nextAccounts});}catch{return send(400,{error:'Zadej platnou e-mailovou adresu, která není na jiné kartě.'});}
       if(sameEmail(email,slot.email))return send(400,{error:'Zadej jinou e-mailovou adresu.'});
@@ -242,6 +243,7 @@ const server=http.createServer(async(req,res)=>{
     if(req.url==='/api/login'&&req.method==='POST'){
       let body='';for await(const chunk of req){body+=chunk;if(body.length>1024)return send(413,{error:'Příliš dlouhý požadavek.'});}
       const id=JSON.parse(body).id;if(!Number.isInteger(id)||id<1||id>4)return send(400,{error:'Neplatný účet.'});
+      if(state.slots[id-1]?.email===`Karta ${id}`)return send(409,{error:'Nejdřív nastav účet na kartě.'});
       if(login?.rpc||login?.bridge||busy)return send(409,{error:'Právě probíhá kontrola nebo přihlášení.'});void beginLogin(id).catch(()=>{login={id,status:'error',message:'Přihlášení nelze spustit.'};});return send(202,{ok:true});
     }
     if((req.url==='/api/switch'||req.url==='/api/resume')&&req.method==='POST'){

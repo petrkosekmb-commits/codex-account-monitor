@@ -28,7 +28,7 @@ const script=readFileSync(new URL('../index.html',import.meta.url),'utf8').split
 function dashboard(waiting=false){
   const elements=new Map(),buttons=[{dataset:{switch:'3'}}],listeners={};
   const element=id=>{if(!elements.has(id))elements.set(id,{innerHTML:'',textContent:'',style:{},insertAdjacentHTML(_,s){this.innerHTML+=s;},scrollIntoView(){}});return elements.get(id);};
-  const state={available:[3],slots:[{id:3,email:'target@example.com',connected:true,history:[],availability:{status:'available',label:'Dostupný'}}],activeEmail:'source@example.com',continuation:waiting?{reason:'Chat čeká na schválení nebo odpověď.'}:{threadId:'00000000-0000-0000-0000-000000000001',title:'Rozpracovaný chat',reason:''},switcher:{ready:true,desktop:true,threads:[{id:'00000000-0000-0000-0000-000000000001',title:'Čekající chat',status:'active',waiting}]}};
+  const state={available:[3],slots:[{id:3,email:'target-fixture',connected:true,history:[],availability:{status:'available',label:'Dostupný'}}],activeEmail:'source-fixture',continuation:waiting?{reason:'Chat čeká na schválení nebo odpověď.'}:{threadId:'00000000-0000-0000-0000-000000000001',title:'Rozpracovaný chat',reason:''},switcher:{ready:true,desktop:true,threads:[{id:'00000000-0000-0000-0000-000000000001',title:'Čekající chat',status:'active',waiting}]}};
   const calls=[];
   const context=vm.createContext({Intl,Date,setTimeout,document:{documentElement:{style:{setProperty(){}}},addEventListener:(type,fn)=>listeners[type]=fn,getElementById:element,querySelectorAll:s=>s.includes('data-switch')?buttons:[]},setInterval(){},fetch:async(url,options)=>{calls.push({url,options});return url==='/api/state'?{ok:true,json:async()=>state}:{ok:false,json:async()=>({error:'Ověřovací chyba'})};}});
   vm.runInContext(script,context);vm.runInContext("hiddenEmails=[]",context);
@@ -39,10 +39,10 @@ test('polling defers DOM replacement until pointer or keyboard activation ends',
  for(const [start,end,event] of [['pointerdown','pointerup',{}],['pointerdown','pointercancel',{}],['keydown','keyup',{key:' '}]]){
   const d=dashboard();await d.ready();const before=d.elements.get('cards').innerHTML;
   d.listeners[start](event);
-  vm.runInContext("state.slots[0].email='changed@example.com';draw()",d.context);
+  vm.runInContext("state.slots[0].email='changed-fixture';draw()",d.context);
   assert.equal(d.elements.get('cards').innerHTML,before);
   d.listeners[end](event);await new Promise(r=>setTimeout(r,5));
-  assert.match(d.elements.get('cards').innerHTML,/changed@example.com/);
+  assert.match(d.elements.get('cards').innerHTML,/changed-fixture/);
  }
 });
 
@@ -147,20 +147,20 @@ test('replace button sends the observed identity and new address only after conf
  const d=dashboard();await d.ready();const button={dataset:{replace:'3'}};
  const query=d.context.document.querySelectorAll;
  d.context.document.querySelectorAll=s=>s.includes('data-replace')?[button]:query(s);
- d.context.prompt=()=> ' new@example.com ';d.context.confirm=()=>false;
+ d.context.prompt=()=> ' new-fixture ';d.context.confirm=()=>false;
  vm.runInContext('draw()',d.context);
  assert.match(d.elements.get('cards').innerHTML,/Změnit účet na kartě/);
  await button.onclick();assert.equal(d.calls.filter(c=>c.url==='/api/replace-account').length,0);
  d.context.confirm=()=>true;await button.onclick();
  const request=d.calls.find(c=>c.url==='/api/replace-account');
- assert.deepEqual(JSON.parse(request.options.body),{id:3,expectedEmail:'target@example.com',email:'new@example.com'});
+ assert.deepEqual(JSON.parse(request.options.body),{id:3,expectedEmail:'target-fixture',email:'new-fixture'});
  assert.equal(button.disabled,false);assert.equal(d.elements.get('error').textContent,'Ověřovací chyba');
 });
 
 test('manual switch panel shows existing accounts with automation off and preserves waiting protection',async()=>{
  const d=dashboard();await d.ready();
  let html=d.elements.get('switcher').innerHTML;
- assert.match(html,/Ručně přepnout účet Codexu/);assert.match(html,/Přepnout na: target@example.com/);
+ assert.match(html,/Ručně přepnout účet Codexu/);assert.match(html,/Přepnout na: target-fixture/);
  assert.doesNotMatch(html,/data-switch="3" disabled/);
  vm.runInContext("state.continuation={reason:'Chat čeká na schválení.'};draw()",d.context);
  html=d.elements.get('switcher').innerHTML;assert.match(html,/data-switch="3" disabled/);
@@ -188,22 +188,22 @@ test('reset confirmation cancellation never submits and acceptance identifies th
  const d=dashboard();await d.ready();const button={dataset:{reset:'3'}},query=d.context.document.querySelectorAll;
  d.context.document.querySelectorAll=s=>s.includes('data-reset')?[button]:query(s);
  let message;d.context.confirm=m=>{message=m;return false;};vm.runInContext('draw()',d.context);
- await button.onclick();assert.equal(d.calls.filter(c=>c.url==='/api/reset-credit').length,0);assert.match(message,/target@example.com/);
+ await button.onclick();assert.equal(d.calls.filter(c=>c.url==='/api/reset-credit').length,0);assert.match(message,/target-fixture/);
  d.context.confirm=()=>true;await button.onclick();const request=d.calls.find(c=>c.url==='/api/reset-credit');
- assert.deepEqual(JSON.parse(request.options.body),{id:3,expectedEmail:'target@example.com',confirmed:true});
+ assert.deepEqual(JSON.parse(request.options.body),{id:3,expectedEmail:'target-fixture',confirmed:true});
 });
 
 test('neoverene datum nevyvola odpocet konce predplatneho',async()=>{const d=dashboard();await d.ready();for(const stamp of [1,Date.now()+3600000,Date.now()+864000000]){const html=vm.runInContext('subscriptionInfo({subscription:{activeUntil:'+stamp+'}})',d.context);assert.doesNotMatch(html,/subscription-warning|Zbývá|Předplatné aktivní do/);assert.match(html,/není ověřené/);}});
 
  test('hidden accounts disappear from cards and switching while their state remains intact',async()=>{
  const d=dashboard();await d.ready();
- vm.runInContext("hiddenEmails=['target@example.com'];draw()",d.context);
- assert.doesNotMatch(d.elements.get('cards').innerHTML,/target@example.com/);
+ vm.runInContext("hiddenEmails=['target-fixture'];draw()",d.context);
+ assert.doesNotMatch(d.elements.get('cards').innerHTML,/target-fixture/);
  assert.doesNotMatch(d.elements.get('switcher').innerHTML,/data-switch="3"/);
- assert.match(d.elements.get('visibilityOptions').innerHTML,/target@example.com/);
+ assert.match(d.elements.get('visibilityOptions').innerHTML,/target-fixture/);
  assert.equal(vm.runInContext('state.slots.length',d.context),1);
  vm.runInContext("hiddenEmails=[];draw()",d.context);
- assert.match(d.elements.get('cards').innerHTML,/target@example.com/);
+ assert.match(d.elements.get('cards').innerHTML,/target-fixture/);
  });
 
 test('new server version reloads once, never during a pending click or launch',async()=>{

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {automaticSwitch} from '../automatic-switch.mjs';
 const now=1800000000000;
 function setup(){
- const slot=(id,used)=>({id,email:`account${id}@example.com`,connected:true,snapshot:{checkedAt:now,limits:{known:true,windows:[{key:'primary',used,resetsAt:now/1000+3600}],credits:{hasCredits:false}}},history:[]});
- const state={activeEmail:'account1@example.com',slots:[slot(1,100),slot(2,50),slot(3,10),slot(4,100)],automation:{enabled:true,attempts:{}}};
+ const slot=(id,used)=>({id,email:`account${id}-fixture`,connected:true,snapshot:{checkedAt:now,limits:{known:true,windows:[{key:'primary',used,resetsAt:now/1000+3600}],credits:{hasCredits:false}}},history:[]});
+ const state={activeEmail:'account1-fixture',slots:[slot(1,100),slot(2,50),slot(3,10),slot(4,100)],automation:{enabled:true,attempts:{}}};
  const switcher={ready:true,desktop:true,threads:[{id:'chat',status:'idle',lastTurnId:'sample',lastTurnStatus:'failed',lastTurnErrorCode:'usageLimitExceeded',lastTurnStartedAtMs:now}]};
  const calls=[];let saved=false;
  const options={state,switcher,now,save:async()=>{saved=true;},switchAccount:async(id,thread)=>{assert.ok(saved,'attempt saved before switching');calls.push([id,thread]);state.lastSwitch={status:'complete'};}};

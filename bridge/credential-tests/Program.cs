@@ -6,7 +6,7 @@ await PreparationRegression.RunAsync();
 PreflightRegression.Run();
 static void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);}
 static string Auth(string account="account-one"){
- var payload=Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{sub="subject",email="one@example.com"}))).TrimEnd('=').Replace('+','-').Replace('/','_');
+ var payload=Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{sub="subject",email="example-account-one"}))).TrimEnd('=').Replace('+','-').Replace('/','_');
  return JsonSerializer.Serialize(new{auth_mode="chatgpt",tokens=new{account_id=account,id_token="head."+payload+".sig",access_token="synthetic-access",refresh_token="synthetic-refresh"}});
 }
 var auth=Auth();var key=AuthDocument.Parse(auth).Key;
@@ -37,28 +37,28 @@ Check(AccountErrors.Describe(SessionCredentialPolicy.Reauthenticate)!.Contains("
 Check(!AccountErrors.Describe("token=synthetic-secret")!.Contains("synthetic-secret"),"unknown errors cannot leak secrets");
 var calls=new List<string>();
 var queryCount=0;
-var accountReply=JsonSerializer.SerializeToElement(new{account=new{type="chatgpt",email="one@example.com"}});
+var accountReply=JsonSerializer.SerializeToElement(new{account=new{type="chatgpt",email="example-account-one"}});
 async Task<JsonElement> RecoverRequest(string method,object parameters){await Task.Yield();calls.Add(method);if(method=="account/read"){Check(JsonSerializer.Serialize(parameters).Contains("true"),"inactive 401 explicitly requests official token renewal");return accountReply;}if(queryCount++==0)throw new CodexRequestException("401 Unauthorized","account/rateLimits/read");return parsed.RootElement.Clone();}
-await InactiveUsageReader.ReadAsync(RecoverRequest,()=>true,"one@example.com");
+await InactiveUsageReader.ReadAsync(RecoverRequest,()=>true,"example-account-one");
 Check(calls.SequenceEqual(new[]{"account/rateLimits/read","account/read","account/rateLimits/read"}),"inactive usage renews once after 401 then retries exactly once");
 calls.Clear();queryCount=0;
-try{await InactiveUsageReader.ReadAsync(RecoverRequest,()=>false,"one@example.com");throw new Exception("active refresh allowed");}catch(SessionCredentialException e){Check(e.Code==SessionCredentialPolicy.RefreshPending&&calls.Count==1,"ownership change to active prevents refresh of a copied registration");}
+try{await InactiveUsageReader.ReadAsync(RecoverRequest,()=>false,"example-account-one");throw new Exception("active refresh allowed");}catch(SessionCredentialException e){Check(e.Code==SessionCredentialPolicy.RefreshPending&&calls.Count==1,"ownership change to active prevents refresh of a copied registration");}
 var repeated=0;
-try{await InactiveUsageReader.ReadAsync((method,p)=>{if(method=="account/read")return Task.FromResult(accountReply);repeated++;throw new CodexRequestException("401 Unauthorized","account/rateLimits/read");},()=>true,"one@example.com");throw new Exception("loop not bounded");}catch(CodexRequestException){Check(repeated==2,"failed inactive refresh cannot produce an unbounded retry loop");}
+try{await InactiveUsageReader.ReadAsync((method,p)=>{if(method=="account/read")return Task.FromResult(accountReply);repeated++;throw new CodexRequestException("401 Unauthorized","account/rateLimits/read");},()=>true,"example-account-one");throw new Exception("loop not bounded");}catch(CodexRequestException){Check(repeated==2,"failed inactive refresh cannot produce an unbounded retry loop");}
 var missingCalls=0;
-try { await InactiveUsageReader.RenewAsync((m,p)=>{missingCalls++;return Task.FromResult(JsonSerializer.SerializeToElement(new {account=(object?)null}));},()=>true,"one@example.com"); throw new Exception("Null account accepted"); }
+try { await InactiveUsageReader.RenewAsync((m,p)=>{missingCalls++;return Task.FromResult(JsonSerializer.SerializeToElement(new {account=(object?)null}));},()=>true,"example-account-one"); throw new Exception("Null account accepted"); }
 catch(SessionCredentialException e){Check(e.Code==SessionCredentialPolicy.Retry && missingCalls==2,"null account alone is transient; one bounded usage probe follows renewal");}
-try { await InactiveUsageReader.RenewAsync((m,p)=>throw new CodexRequestException("refresh_token_reused",m),()=>true,"one@example.com"); throw new Exception("Revoked grant accepted"); }
+try { await InactiveUsageReader.RenewAsync((m,p)=>throw new CodexRequestException("refresh_token_reused",m),()=>true,"example-account-one"); throw new Exception("Revoked grant accepted"); }
 catch(SessionCredentialException e){Check(e.Code==SessionCredentialPolicy.Reauthenticate&&e.FailureCode=="refresh_token_reused","renewal preserves confirmed terminal errors for the persistent guard");}
 var revokedCalls=new List<string>();
-try { await InactiveUsageReader.RenewAsync((m,p)=>{revokedCalls.Add(m);if(m=="account/read")return Task.FromResult(JsonSerializer.SerializeToElement(new{account=(object?)null}));throw new CodexRequestException("401 token_revoked",m);},()=>true,"one@example.com");throw new Exception("Revoked session accepted"); }
+try { await InactiveUsageReader.RenewAsync((m,p)=>{revokedCalls.Add(m);if(m=="account/read")return Task.FromResult(JsonSerializer.SerializeToElement(new{account=(object?)null}));throw new CodexRequestException("401 token_revoked",m);},()=>true,"example-account-one");throw new Exception("Revoked session accepted"); }
 catch(SessionCredentialException e){Check(e.Code==SessionCredentialPolicy.Retry && revokedCalls.Count==2,"revoked access token does not prove a revoked refresh grant");}
 foreach(var text in new[]{"401 token_revoked","403 forbidden","prefix_refresh_token_reused_suffix","network timeout"})
  Check(RefreshFailureEvidence.Code(text)==null,"ambiguous stderr never establishes terminal refresh failure");
-Check(RefreshFailureEvidence.Code("refresh failed: refresh_token_reused secret=synthetic-secret one@example.com")=="refresh_token_reused","stderr extracts only a fixed terminal code");
-try { await InactiveUsageReader.RenewAsync((m,p)=>Task.FromResult(JsonSerializer.SerializeToElement(new{account=(object?)null})),()=>true,"one@example.com",()=>"refresh_token_expired");throw new Exception("Explicit stderr failure ignored"); }
+Check(RefreshFailureEvidence.Code("refresh failed: refresh_token_reused secret=synthetic-secret example-account-one")=="refresh_token_reused","stderr extracts only a fixed terminal code");
+try { await InactiveUsageReader.RenewAsync((m,p)=>Task.FromResult(JsonSerializer.SerializeToElement(new{account=(object?)null})),()=>true,"example-account-one",()=>"refresh_token_expired");throw new Exception("Explicit stderr failure ignored"); }
 catch(SessionCredentialException e){Check(e.Code==SessionCredentialPolicy.Reauthenticate&&SessionCredentialPolicy.Diagnostic(e)=="session_reauthentication_required/refresh_token_expired","hidden refresh failure retains precise safe evidence");}
-try { await InactiveUsageReader.RenewAsync((m,p)=>{if(m=="account/read")return Task.FromResult(JsonSerializer.SerializeToElement(new{account=(object?)null}));throw new CodexRequestException("invalid_grant synthetic-secret one@example.com",m);},()=>true,"one@example.com");throw new Exception("Explicit probe failure ignored"); }
+try { await InactiveUsageReader.RenewAsync((m,p)=>{if(m=="account/read")return Task.FromResult(JsonSerializer.SerializeToElement(new{account=(object?)null}));throw new CodexRequestException("invalid_grant synthetic-secret example-account-one",m);},()=>true,"example-account-one");throw new Exception("Explicit probe failure ignored"); }
 catch(SessionCredentialException e){Check(SessionCredentialPolicy.Diagnostic(e)=="session_reauthentication_required/invalid_grant","probe terminal evidence is retained without raw error or identity");}
 var rotated=auth.Replace("synthetic-refresh","rotated-refresh");
 Check(RuntimeHome.CanRecover(RuntimeHome.Hash(auth),auth,rotated),"orphaned rotation can recover only from the exact previous credential");
@@ -108,7 +108,7 @@ try {
  guard.Failed("private-account",auth,true,2000);
  try{new RefreshGuard(guardDir).Begin("private-account",auth.Replace("synthetic-access","another-access"),9000000);throw new Exception("access change bypassed terminal guard");}catch(SessionCredentialException e){Check(e.Code==SessionCredentialPolicy.Reauthenticate,"same rejected refresh token stays blocked when access metadata changes");}
  try{new RefreshGuard(guardDir).Begin("private-account",auth,9000000);throw new Exception("terminal grant reused");}catch(SessionCredentialException e){Check(e.Code==SessionCredentialPolicy.Reauthenticate,"confirmed rejected credential is not repeatedly refreshed");}
- guard.Begin("private-account",rotated,3000);guard.Failed("private-account",rotated,false,4000,new IOException("network timeout synthetic-secret one@example.com"));
+ guard.Begin("private-account",rotated,3000);guard.Failed("private-account",rotated,false,4000,new IOException("network timeout synthetic-secret example-account-one"));
  try{new RefreshGuard(guardDir).Begin("private-account",rotated,4001);throw new Exception("transient retry storm");}catch(SessionCredentialException e){Check(e.Code=="session_refresh_backoff","transient failure uses persisted retry delay");}
  var recoveredGuard=new RefreshGuard(guardDir);var diag=JsonSerializer.Serialize(recoveredGuard.Status("private-account"));
  Check(diag.Contains("IOException:network,timeout")&&!diag.Contains("synthetic-secret")&&!diag.Contains("example.com"),"original sanitized failure survives backoff and restart");

@@ -74,7 +74,10 @@ internal static class Program
         try
         {
             Allowed=JsonSerializer.Deserialize<string[]>(args[2])??Array.Empty<string>();
-            if(Allowed.Length!=4||Allowed.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=4||Allowed.Any(e=>!System.Net.Mail.MailAddress.TryCreate(e,out var address)||address.Address!=e))throw new InvalidDataException();
+            if(Allowed.Length!=4||Allowed.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=4)throw new InvalidDataException();
+            // The public installer starts with unassigned slots. Never authenticate a slot label.
+            Allowed=Allowed.Where((e,i)=>e!=$"Karta {i+1}").ToArray();
+            if(Allowed.Any(e=>!System.Net.Mail.MailAddress.TryCreate(e,out var address)||address.Address!=e))throw new InvalidDataException();
         }
         catch {Send(new {fatal="Neplatný seznam čtyř účtů. / Invalid account configuration."});return 1;}
         // Ownership follows the canonical Codex home, not a per-installation data directory.

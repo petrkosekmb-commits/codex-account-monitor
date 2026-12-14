@@ -1,3 +1,7 @@
+## Account Monitor 0.3.2
+
+Po najetí myší nebo při výběru klávesnicí se dostupné tlačítko pro přepnutí účtu zvýrazní modře s bílým textem. Zelené tlačítko automatiky znamená, že je zapnutá, červené znamená vypnutou automatiku. Text tlačítka popisuje akci po kliknutí.
+
 ## Account Monitor 0.3.1
 
 Při přepnutí bez chatu se Codex spustí bez odkazu na vlákno. Pokud se aplikaci nepodaří otevřít, monitor po krátké prodlevě znovu ověří, zda běží, a může ji ještě jednou spustit. Rozběhnutou aplikaci pod správným účtem rozpozná i po ručním otevření. Potvrdí pouze přechod bez chatu, u kterého už byla změna účtu provedena. Neodesílá přitom žádnou zprávu. Při další aktualizaci se nečinná stránka přehledu sama načte znovu.
@@ -33,7 +37,7 @@ Sestavení spouští regresní testy protokolu, přihlášení, pokračování a
 - Přehled zobrazuje dostupný počet resetů, známé vypršení a doložené poslední použití. Podpora rozhraní je doplněna také v serveru a pomocníkovi.
 - Přepínání zachovává kontrolu aktuálního chatu, čekajících schválení, souběžné práce a neověřených přechodů. Výpadek seznamu chatů nezahodí pozorovaný tah; ochrana proti opakování se vztahuje na konkrétní tah a limit.
 - Změna e-mailu na kartě ověřuje identitu, zálohuje konfiguraci a vypíná automatiku do nové kontroly. Hostitel umí načíst novou konfiguraci.
-- Veřejná distribuce používá ukázkové identity a oddělený port. Přihlašovací údaje, provozní stav a osobní data nejsou součástí změny.
+- Veřejná distribuce používá prázdné karty a oddělený port. Přihlašovací údaje, provozní stav a osobní data nejsou součástí změny.
 
 Ověření při uložení 5. listopadu 2026: veřejná sada 145/145 testů, privátní sada 139/139 testů; sestavení veřejného pomocníka dokončeno bez chyb a upozornění. Testy používají syntetické účty. Vzhled a aktuální stav byly ověřeny v místním přehledu. To samo nedokládá úspěšné nové automatické přepnutí účtu s pokračováním chatu.
 
@@ -57,7 +61,7 @@ Místní přehled limitů čtyř účtů, kruhový odpočet do očekávané obno
 
 Požadavky: Windows, Codex desktop a místní CLI, Node.js 20+, PowerShell 7 a .NET SDK 10.0.4xx pro sestavení pomocníka.
 
-Veřejná edice obsahuje pouze čtyři ukázkové adresy. Vlastní seznam má přednost v místním souboru accounts.json v datové složce; obsahuje objekt s polem accounts se čtyřmi různými adresami. Při zastaveném monitoru lze adresu nahradit nebo účty přeskládat. Verze 0.2.7 nejprve zálohuje původní stav do místní složky backups, zachová historii podle identity a nový účet založí bez starých limitů. Automatika se při změně seznamu vypne. Vyřazené přihlášení zůstává chráněné místně pro případ návratu, ale účet se nekontroluje ani nenabízí k přepnutí. Nedokončený přechod nejprve dokončete s původním seznamem. Provozní data jsou v %USERPROFILE%\Codex\account-monitor. Přihlašovací údaje součástí zdrojů nejsou.
+Veřejná edice začíná čtyřmi prázdnými kartami. Na kartě zvol Nastavit účet, zadej vlastní adresu a poté zvol Připojit účet. Vlastní seznam má přednost v místním souboru accounts.json v datové složce; obsahuje objekt s polem accounts se čtyřmi různými adresami. Při zastaveném monitoru lze adresu nahradit nebo účty přeskládat. Verze 0.2.7 nejprve zálohuje původní stav do místní složky backups, zachová historii podle identity a nový účet založí bez starých limitů. Automatika se při změně seznamu vypne. Vyřazené přihlášení zůstává chráněné místně pro případ návratu, ale účet se nekontroluje ani nenabízí k přepnutí. Nedokončený přechod nejprve dokončete s původním seznamem. Provozní data jsou v %USERPROFILE%\Codex\account-monitor. Přihlašovací údaje součástí zdrojů nejsou.
 
 Spusťte bridge/Build.ps1, potom Install.ps1 a Spustit-prehled.cmd. Zdrojový ZIP neobsahuje sestavené binární soubory; sestavení je nutné. Skript ověřuje otisk připnutých zdrojů codex-switch a spouští 20 regresních kontrol. Přehled: http://127.0.0.1:55163. Účty se připojují oficiálním přihlášením v prohlížeči.
 

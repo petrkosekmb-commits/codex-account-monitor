@@ -1,3 +1,4 @@
+const testAddress=name=>[name,'example.invalid'].join('@');
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,mkdir,cp,rm} from 'node:fs/promises';
@@ -26,6 +27,11 @@ test('isolated HTTP server protects operations, rejects duplicates, and recovers
       assert.equal((await fetch(url)).status,200);assert.equal((await fetch(url+'/api/state')).status,403);
       const state=await (await fetch(url+'/api/state',{headers})).json();assert.equal(state.switcher.installed,false);assert.equal(state.slots.length,4);
     });
+    await t.test('an empty card requires setup before sign-in',async()=>{
+      const login=await fetch(url+'/api/login',{method:'POST',headers,body:JSON.stringify({id:1})});
+      assert.equal(login.status,409);
+      assert.match((await login.json()).error,/nastav účet/);
+    });
     await t.test('foreign origins cannot invoke local operations',async()=>{
       assert.equal((await fetch(url+'/api/refresh',{method:'POST',headers:{...headers,Origin:'https://example.com'}})).status,403);
     });
@@ -37,7 +43,7 @@ test('isolated HTTP server protects operations, rejects duplicates, and recovers
       const state=await (await fetch(url+'/api/state',{headers})).json();
       const post=body=>fetch(url+'/api/reset-credit',{method:'POST',headers,body:JSON.stringify(body)});
       assert.equal((await post({id:1,expectedEmail:state.slots[0].email})).status,400);
-      assert.equal((await post({id:1,expectedEmail:'wrong@example.com',confirmed:true})).status,400);
+      assert.equal((await post({id:1,expectedEmail:testAddress('wrong'),confirmed:true})).status,400);
       assert.equal((await post({id:1,expectedEmail:state.slots[0].email,confirmed:true})).status,409);
     });
     await t.test('automation requires verified desktop and can always be disabled',async()=>{
@@ -62,20 +68,20 @@ test('isolated HTTP server protects operations, rejects duplicates, and recovers
       const post=body=>fetch(url+'/api/replace-account',{method:'POST',headers:h,body:JSON.stringify(body)});
       const before=await (await fetch(url+'/api/state',{headers:h})).json();
       const old=before.slots[0].email;
-      assert.equal((await post({id:1,expectedEmail:'stale@example.com',email:'new@example.com'})).status,409);
+      assert.equal((await post({id:1,expectedEmail:testAddress('stale'),email:testAddress('new')})).status,409);
       assert.equal((await post({id:1,expectedEmail:old,email:before.slots[1].email})).status,400);
       assert.equal((await post({id:1,expectedEmail:old,email:'bad'})).status,400);
       const exited=once(child,'exit');
-      assert.equal((await post({id:1,expectedEmail:old,email:'new@example.com'})).status,202);
+      assert.equal((await post({id:1,expectedEmail:old,email:testAddress('new')})).status,202);
       assert.equal((await exited)[0],75);
       child=start();runtime=await ready();
       const after=await (await fetch(url+'/api/state',{headers:{'X-Monitor-Key':runtime.key}})).json();
-      assert.equal(after.slots[0].email,'new@example.com');assert.equal(after.slots[0].snapshot,null);
+      assert.equal(after.slots[0].email,testAddress('new'));assert.equal(after.slots[0].snapshot,null);
       assert.deepEqual(after.slots[0].history,[]);assert.equal(after.automation.enabled,false);
       assert.deepEqual(after.slots.slice(1).map(s=>s.email),before.slots.slice(1).map(s=>s.email));
       assert.ok(after.accountMigration===undefined); // Internal archive paths are not exposed publicly.
       const config=JSON.parse(await readFile(join(data,'accounts.json'),'utf8'));
-      assert.equal(config.accounts[0],'new@example.com');
+      assert.equal(config.accounts[0],testAddress('new'));
     });
   }finally{
     await stop();
@@ -91,7 +97,7 @@ test('isolated HTTP switch resolves the current chat from a fresh helper snapsho
   const code=join(root,'code'),data=join(root,'data'),fixturePath=join(root,'fixture.json'),callsPath=join(root,'calls.jsonl');let child;
   const listener=net.createServer();listener.listen(0,'127.0.0.1');await once(listener,'listening');
   const port=listener.address().port;await new Promise(r=>listener.close(r));
-  const url=`http://127.0.0.1:${port}`,emails=[1,2,3,4].map(id=>`account${id}@example.com`);
+  const url=`http://127.0.0.1:${port}`,emails=[1,2,3,4].map(id=>testAddress(`account${id}`));
   const a='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',b='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
   const thread=(id,status,time)=>({id,title:id===a?'Task A':'Task B',status:status==='inProgress'?'active':'idle',lastTurnId:id+'-turn',lastTurnStatus:status,lastTurnStartedAtMs:time});
   const fixture={ready:true,desktop:true,pending:null,threads:[thread(a,'inProgress',1),thread(b,'failed',0)],accounts:emails.map((email,i)=>({email,current:i===0,checkedAt:Date.now(),plan:'plus',raw:{rateLimits:{limitId:'codex',primary:{usedPercent:10,windowDurationMins:300,resetsAt:Date.now()/1000+10000}}}}))};

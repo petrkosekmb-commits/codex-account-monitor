@@ -6,7 +6,7 @@ import {join,resolve,sep} from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import net from 'node:net';
-import {EXAMPLE_EMAILS} from '../core.mjs';
+const EXAMPLE_EMAILS=Array.from({length:4},(_,i)=>['account'+(i+1),'example.invalid'].join('@'));
 
 test('dashboard uses isolated configured accounts and rejects unauthorized requests',async()=>{
   const root=await mkdtemp(join(tmpdir(),'account-monitor-app-'));
@@ -17,7 +17,7 @@ test('dashboard uses isolated configured accounts and rejects unauthorized reque
     const data=join(root,'local-data');await mkdir(data);
     await writeFile(join(data,'accounts.json'),JSON.stringify({accounts:EXAMPLE_EMAILS}));
     // A synthetic CLI replaces Codex entirely; no real auth or desktop access.
-    await writeFile(join(root,'app-server'),`const rl=require('node:readline').createInterface({input:process.stdin});rl.on('line',line=>{const m=JSON.parse(line);if(m.id===undefined)return;let result={};if(m.method==='account/read')result={account:{type:'chatgpt',email:'account1@example.com',planType:'plus'}};if(m.method==='account/rateLimits/read')result={rateLimitsByLimitId:{codex:{primary:{usedPercent:10,windowDurationMins:300,resetsAt:Math.floor(Date.now()/1000)+18000}}}};process.stdout.write(JSON.stringify({id:m.id,result})+'\\n');});`);
+    await writeFile(join(root,'app-server'),`const rl=require('node:readline').createInterface({input:process.stdin});rl.on('line',line=>{const m=JSON.parse(line);if(m.id===undefined)return;let result={};if(m.method==='account/read')result={account:{type:'chatgpt',email:${JSON.stringify(EXAMPLE_EMAILS[0])},planType:'plus'}};if(m.method==='account/rateLimits/read')result={rateLimitsByLimitId:{codex:{primary:{usedPercent:10,windowDurationMins:300,resetsAt:Math.floor(Date.now()/1000)+18000}}}};process.stdout.write(JSON.stringify({id:m.id,result})+'\\n');});`);
     const reservation=net.createServer();reservation.listen(0,'127.0.0.1');await once(reservation,'listening');
     const port=reservation.address().port;await new Promise(resolve=>reservation.close(resolve));
     child=spawn(process.execPath,[join(root,'app.mjs')],{cwd:root,windowsHide:true,env:{...process.env,ACCOUNT_MONITOR_DATA:data,ACCOUNT_MONITOR_PORT:String(port),ACCOUNT_MONITOR_CODEX:process.execPath},stdio:'ignore'});

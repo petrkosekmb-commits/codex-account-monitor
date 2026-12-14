@@ -3,20 +3,20 @@ import assert from 'node:assert/strict';
 import {runSwitch} from '../switch-flow.mjs';
 test('account-only confirms the target without requesting or claiming continuation',async()=>{
  const state={},calls=[];
- const result=await runSwitch({state,id:2,accountOnly:true,expectedEmail:'target@example.com',save:async()=>{},request:async method=>{calls.push(method);return {accounts:[{current:true,email:'target@example.com'}],pending:null,threads:[]};},apply:()=>{}});
+ const result=await runSwitch({state,id:2,accountOnly:true,expectedEmail:'target-fixture',save:async()=>{},request:async method=>{calls.push(method);return {accounts:[{current:true,email:'target-fixture'}],pending:null,threads:[]};},apply:()=>{}});
  assert.equal(result.ok,true);assert.deepEqual(calls,['switch']);assert.equal(state.lastSwitch.continuationStatus,'not_requested');assert.equal(state.lastSwitch.confirmedTurnId,undefined);
 });
 test('account-only cannot conceal an unresolved transition',async()=>{
- const state={};const result=await runSwitch({state,id:2,accountOnly:true,expectedEmail:'target@example.com',save:async()=>{},request:async()=>({accounts:[{current:true,email:'target@example.com'}],pending:{}}),apply:()=>{}});
+ const state={};const result=await runSwitch({state,id:2,accountOnly:true,expectedEmail:'target-fixture',save:async()=>{},request:async()=>({accounts:[{current:true,email:'target-fixture'}],pending:{}}),apply:()=>{}});
  assert.equal(result.ok,false);assert.equal(state.lastSwitch.accountStatus,'unconfirmed');
 });
 
 test('partial failure refreshes the applied account and retains the pending plan',async()=>{
-  const state={activeEmail:'old@example.com'},calls=[];
+  const state={activeEmail:'old-fixture'},calls=[];
   const outcome=await runSwitch({state,id:2,threadId:'chat',save:async()=>{},
-    request:async method=>{calls.push(method);if(method==='switch')throw new Error('Resume timeout');return {email:'new@example.com',pending:{accountApplied:true}};},
+    request:async method=>{calls.push(method);if(method==='switch')throw new Error('Resume timeout');return {email:'new-fixture',pending:{accountApplied:true}};},
     apply:view=>{state.activeEmail=view.email;state.pending=view.pending;}});
-  assert.equal(outcome.ok,false);assert.equal(state.activeEmail,'new@example.com');
+  assert.equal(outcome.ok,false);assert.equal(state.activeEmail,'new-fixture');
   assert.equal(state.pending.accountApplied,true);assert.equal(state.lastSwitch.status,'error');
   assert.deepEqual(calls,['switch','status']);
 });
@@ -44,8 +44,8 @@ test('continuation failing after 55 seconds remains a failure, not a successful 
  assert.equal(result.ok,false);assert.equal(ticks,11);assert.match(state.lastSwitch.error,/selhalo/);
 });
 test('wrong active account is rejected even when a new turn completed',async()=>{
- const state={};const result=await runSwitch({state,id:2,threadId:'chat',expectedEmail:'target@example.com',save:async()=>{},
- request:async()=>({accounts:[{current:true,email:'other@example.com'}],threads:[{id:'chat',lastTurnId:'new',lastTurnStatus:'completed'}]}),apply:()=>{}});
+ const state={};const result=await runSwitch({state,id:2,threadId:'chat',expectedEmail:'target-fixture',save:async()=>{},
+ request:async()=>({accounts:[{current:true,email:'other-fixture'}],threads:[{id:'chat',lastTurnId:'new',lastTurnStatus:'completed'}]}),apply:()=>{}});
  assert.equal(result.ok,false);assert.match(state.lastSwitch.error,/Cílový účet/);
 });
 test('delayed desktop snapshot is awaited without sending a second continuation',async()=>{
@@ -117,9 +117,9 @@ test('snapshot gap budget is shared between first and subsequent gaps',async()=>
 
 for(const reason of ['account','approval'])test(`a later ${reason} change prevents confirmation`,async()=>{
  const state={};let reads=0,sends=0;
- const result=await runSwitch({state,id:2,threadId:'chat',expectedEmail:'target@example.com',save:async()=>{},wait:async()=>{},apply:()=>{},request:async method=>{
+ const result=await runSwitch({state,id:2,threadId:'chat',expectedEmail:'target-fixture',save:async()=>{},wait:async()=>{},apply:()=>{},request:async method=>{
   if(method==='switch')sends++;else reads++;
-  return {accounts:[{current:true,email:reads&&reason==='account'?'other@example.com':'target@example.com'}],threads:[{id:'chat',lastTurnId:'new',lastTurnStatus:reads?'completed':'inProgress',status:reads?'idle':'active',waiting:reads>0&&reason==='approval'}]};
+  return {accounts:[{current:true,email:reads&&reason==='account'?'other-fixture':'target-fixture'}],threads:[{id:'chat',lastTurnId:'new',lastTurnStatus:reads?'completed':'inProgress',status:reads?'idle':'active',waiting:reads>0&&reason==='approval'}]};
  }});
  assert.equal(result.ok,false);assert.equal(sends,1);assert.equal(state.lastSwitch.errorCode,reason==='account'?'account_unconfirmed':'approval_pending');
 });
