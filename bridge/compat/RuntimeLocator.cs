@@ -34,6 +34,60 @@ internal static class RuntimeLocator
         var cli = candidates.FirstOrDefault(File.Exists) ?? throw new FileNotFoundException("Codex가 설치되지 않았습니다. Codex 데스크톱 앱 또는 CLI를 먼저 설치해 주세요.");
         return new CodexInstallation(Path.GetFullPath(cli), desktop);
     }
+    // Only the desktop image owns the UI. The bundled resources\codex.exe is a CLI.
+    internal static bool IsDesktopImage(string path)
+    {
+        if (!Path.IsPathFullyQualified(path)) return false;
+        var file = Path.GetFileName(path);
+        if (!file.Equals("ChatGPT.exe", StringComparison.OrdinalIgnoreCase) &&
+            !file.Equals("Codex.exe", StringComparison.OrdinalIgnoreCase)) return false;
+        var dir = Path.GetDirectoryName(path);
+        if (dir == null) return false;
+        if (dir.EndsWith(@"\OpenAI\Codex", StringComparison.OrdinalIgnoreCase) ||
+            dir.EndsWith(@"\OpenAI\Codex\app", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!Path.GetFileName(dir).Equals("app", StringComparison.OrdinalIgnoreCase)) return false;
+        var package = Path.GetDirectoryName(dir);
+        return package != null && Path.GetFileName(package).StartsWith("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase) &&
+            Path.GetFileName(package).EndsWith("__2p2nqsd0c76g0", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Path.GetFileName(Path.GetDirectoryName(package)), "WindowsApps", StringComparison.OrdinalIgnoreCase);
+    }
+    internal static string? SelectDesktop(IEnumerable<string> paths, string? configured)
+    {
+        var images = paths.Where(path => IsDesktopImage(path) ||
+                string.Equals(path, configured, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (images.Length > 1 || images.Length == 1 && configured != null &&
+            !string.Equals(images[0], configured, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Nelze jednoznačně ověřit běžící instalaci Codexu.");
+        return images.SingleOrDefault();
+    }
+    internal static string? RunningDesktop(string? configured = null)
+    {
+        var paths = new List<string>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ChatGPT", "Codex" };
+        if (!string.IsNullOrEmpty(configured)) names.Add(Path.GetFileNameWithoutExtension(configured));
+        foreach (var name in names)
+        {
+            var processes = Process.GetProcessesByName(name);
+            try
+            {
+                foreach (var process in processes)
+                {
+                    try { if (WindowsProcessImage.Read(process) is string path) paths.Add(path); }
+                    catch (InvalidOperationException) when (process.HasExited) { }
+                }
+            }
+            finally { foreach (var process in processes) process.Dispose(); }
+        }
+        return SelectDesktop(paths, configured);
+    }
+    internal static bool AnyDesktopRunning(string pinned)
+        => RunningDesktopForGuard(pinned) != null;
+
+    // An updated package starting during shutdown must also block the write.
+    private static string? RunningDesktopForGuard(string pinned)
+        => RunningDesktop(IsDesktopImage(pinned) ? null : pinned);
+
     private static async Task<string> FindDesktopAsync(CancellationToken cancellation)
     {
         var overrideDesktop = Environment.GetEnvironmentVariable("CODEX_ACCOUNT_DESK_DESKTOP");
@@ -42,18 +96,8 @@ internal static class RuntimeLocator
             if (!File.Exists(overrideDesktop)) throw new FileNotFoundException("지정한 Codex 앱 경로가 없습니다.");
             return Path.GetFullPath(overrideDesktop);
         }
-        foreach (var process in Process.GetProcessesByName("ChatGPT").Concat(Process.GetProcessesByName("Codex")))
-        {
-            using (process)
-            {
-                string? path;
-                try { path = WindowsProcessImage.Read(process); }
-                catch (System.ComponentModel.Win32Exception) { continue; }
-                catch (InvalidOperationException) { continue; }
-                if (path != null && (path.Contains("WindowsApps\\OpenAI.Codex_", StringComparison.OrdinalIgnoreCase) ||
-                    path.Contains("OpenAI\\Codex", StringComparison.OrdinalIgnoreCase) && !path.Contains("\\bin\\", StringComparison.OrdinalIgnoreCase))) return path;
-            }
-        }
+        var running = RunningDesktop();
+        if (running != null) return running;
         var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
         var start = new ProcessStartInfo(powershell) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command", "Get-AppxPackage OpenAI.Codex | Select-Object -ExpandProperty InstallLocation" }) start.ArgumentList.Add(argument);

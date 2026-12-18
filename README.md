@@ -1,3 +1,7 @@
+## Account Monitor 0.3.4
+
+Před přepnutím se znovu ověří cesta běžící aplikace, i když se od startu monitoru aktualizovala. Po zavření okna monitor několikrát ověří, že procesy Codexu doběhly. Při nejasném výsledku samostatného přepnutí bez chatu porovná uložený plán se skutečně aktivním účtem. Původní účet znamená neprovedené přepnutí. Cílový účet lze potvrdit až ve fázi změny přihlášení. Kontrola nemění účet, nespouští aplikaci ani neposílá zprávy. Pokud identitu nelze ověřit, plán zůstane uložený.
+
 ## Account Monitor 0.3.3
 
 Při pomalém připojení běžícího Codexu monitor ještě jednou vyčká na spojení. Pokud se účet už změnil, odesílání pokračování nezačalo a v původním chatu už mezitím proběhla nová práce, monitor po ověření účtu uzavře starý požadavek bez další zprávy. Pro ověřený účet s neodeslaným pokračováním lze zvolit Dokončit bez zprávy. Při nejistém odeslání zůstane ochrana proti opakování aktivní. Automatika se sama nezapíná.

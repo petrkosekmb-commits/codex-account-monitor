@@ -175,3 +175,52 @@ export async function retireLaunch(state,view,request,save,skipPlan=null){
   await save();
   return result;
 }
+
+// The desktop can come back before the helper persists the Applying checkpoint.
+// Acknowledgement is restricted to chat-free plans. Never dispatch a switch here.
+function idleIdentity(state,view){
+  const l=state.lastSwitch;
+  if(!view?.ready||!view.desktop||!l?.planId||l.threadId||l.receipt?.message||l.accountApplied!==false||
+     !['requested','error'].includes(l.status)||!['Closing','Applying'].includes(l.phase))return null;
+  const sourceEmail=state.slots.find(a=>a.id===l.sourceId)?.email;
+  const targetEmail=state.slots.find(a=>a.id===l.id)?.email;
+  const active=view.accounts?.filter(a=>a.current);
+  if(!sourceEmail||!targetEmail||sourceEmail.toLowerCase()===targetEmail.toLowerCase()||active?.length!==1)return null;
+  const current=active[0].email?.toLowerCase();
+  const expectedOutcome=current===sourceEmail.toLowerCase()?'unchanged':
+    l.phase==='Applying'&&current===targetEmail.toLowerCase()?'target':null;
+  return expectedOutcome?{expectedPlan:l.planId,sourceEmail,targetEmail,expectedOutcome}:null;
+}
+function finishIdleApply(state,view){
+  const l=state.lastSwitch,proof=l?.settlingApply;
+  if(!proof||view?.pending)return false;
+  const identity=idleIdentity(state,view);
+  if(!identity||identity.expectedPlan!==proof.planId||identity.expectedOutcome!==proof.outcome)return false;
+  const changed=proof.outcome==='target';
+  Object.assign(l,{phase:'Finished',status:changed?'complete':'not_applied',accountApplied:changed,
+    accountStatus:changed?'confirmed':'source_confirmed',continuationStatus:'not_requested',verifiedAt:Date.now()});
+  if(!changed)l.reasonCode=l.errorCode;
+  delete l.settlingApply;delete l.error;delete l.errorCode;
+  if(!state.automation?.enabled&&state.automation?.status==='error'){
+    state.automation.status='off';
+    state.automation.message=changed?'Cílový účet byl ověřen. Automatika zůstává vypnutá.':'Zůstal aktivní původní účet. Automatika zůstává vypnutá.';
+  }
+  return true;
+}
+export async function reconcileIdleApply(state,view,request,save){
+  const p=view?.pending,l=state.lastSwitch;
+  if(!p){
+    if(!finishIdleApply(state,view))return null;
+    await save();return view;
+  }
+  const args=idleIdentity(state,view);
+  if(!args||p.id!==args.expectedPlan||p.phase!==l.phase||p.accountApplied!==false||
+     !Array.isArray(p.chats)||p.chats.length||p.targetEmail?.toLowerCase()!==args.targetEmail.toLowerCase())return null;
+  const action='settle-apply';
+  l.settlingApply={planId:p.id,outcome:args.expectedOutcome};
+  await save();
+  const result=await request(action,args);
+  if(result?.receipt?.planId!==p.id||result.receipt.action!==action||result.receipt.outcome!==args.expectedOutcome||
+     !finishIdleApply(state,result))throw Error('Výsledek změny účtu se zatím nepodařilo ověřit.');
+  await save();return result;
+}

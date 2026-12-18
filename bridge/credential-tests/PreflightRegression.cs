@@ -52,6 +52,36 @@ internal static class PreflightRegression
         stalled.Phase=SwitchPhase.Resuming;
         if(Retire(later)||Retire(later,true))throw new Exception("resuming cannot be discarded");
         Console.WriteLine("PASS retire only exact unsent launch after later work or explicit skip");
+        var applying=new AccountSwitchPlan{SourceAccountKey="a",TargetAccountKey="b",Phase=SwitchPhase.Applying};
+        string? Outcome(string? current,string? expected=null,bool connected=true,bool running=true)
+            => SwitchRecovery.IdleOutcome(applying,expected??applying.Id,current,"a","b",running,connected);
+        if(Outcome("a")!="unchanged"||Outcome("b")!="target"||Outcome(null)!=null||Outcome("third")!=null||
+           Outcome("a",Guid.NewGuid().ToString())!=null||Outcome("a",connected:false)!=null||Outcome("b",running:false)!=null||
+           SwitchRecovery.IdleOutcome(applying,applying.Id,"a","other","b",true,true)!=null)
+            throw new Exception("idle apply identity mismatch");
+        applying.Phase=SwitchPhase.Closing;
+        if(Outcome("b")!=null||Outcome("a")!="unchanged")throw new Exception("closing cannot prove target");
+        applying.Phase=SwitchPhase.Applying;
+        applying.Chats.Add(new SwitchChat{ResumeState=ChatResumeState.Pending});
+        if(Outcome("a")!=null||Outcome("b")!=null)throw new Exception("queued chat must be preserved");
+        applying.Chats[0].ResumeState=ChatResumeState.Unconfirmed;
+        if(Outcome("a")!=null)throw new Exception("uncertain chat must be preserved");
+        applying.Chats.Clear();applying.AccountApplied=true;
+        if(Outcome("b")!=null)throw new Exception("applied launch handled separately");
+        Console.WriteLine("PASS idle recovery binds source, target, phase, desktop and exact plan");
+        if(OperatingSystem.IsWindows()){
+            var oldPath=@"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe";
+            var updated=oldPath.Replace("1.0.0.0","2.0.0.0");
+            var cli=updated.Replace("ChatGPT.exe",@"resources\codex.exe");
+            if(RuntimeLocator.SelectDesktop(new[]{cli,updated,updated},null)!=updated||
+               RuntimeLocator.SelectDesktop(new[]{cli,@"C:\OpenAI\Codex\bin\codex.exe"},null)!=null)
+                throw new Exception("a CLI is not a desktop");
+            try{RuntimeLocator.SelectDesktop(new[]{oldPath,updated},null);throw new Exception("ambiguous versions accepted");}
+            catch(IOException){}
+            try{RuntimeLocator.SelectDesktop(new[]{updated},oldPath);throw new Exception("stale pin accepted");}
+            catch(IOException){}
+            Console.WriteLine("PASS Windows Store update, duplicate renderer, CLI exclusion, stale override");
+        }
         var idle=new SessionActivity(true,0,0,0,Queued:0,Goals:0);
         SwitchPreflight.ValidateIdle(idle,Array.Empty<DesktopThreadState>());
         foreach(var activity in new[]{idle with {Available=false},idle with {Queued=1},idle with {Queued=null},idle with {Goals=1},idle with {PausedQueued=1},idle with {PausedGoals=1}})

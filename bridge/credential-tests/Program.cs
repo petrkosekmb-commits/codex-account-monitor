@@ -2,6 +2,14 @@ using CodexAccountDesk;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+if(args.FirstOrDefault()=="--check-desktop"){
+    var found=await RuntimeLocator.FindAsync(CancellationToken.None);
+    if(!OperatingSystem.IsWindows()||!File.Exists(found.CliPath)||!File.Exists(found.DesktopPath)||
+       RuntimeLocator.RunningDesktop(found.DesktopPath)!=found.DesktopPath||!RuntimeLocator.AnyDesktopRunning(found.DesktopPath))
+        throw new Exception("Cannot verify desktop");
+    Console.WriteLine("PASS verified live desktop "+Path.GetFileName(found.DesktopPath)+" "+Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(found.DesktopPath))));
+    return;
+}
 await PreparationRegression.RunAsync();
 PreflightRegression.Run();
 static void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);}

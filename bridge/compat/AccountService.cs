@@ -12,6 +12,11 @@ namespace CodexAccountDesk;
 
 internal sealed record AccountRegistration(AccountProfile Profile, Task ImmediateRefresh);
 
+internal sealed class SwitchApplyException(string code, string message) : InvalidOperationException(message)
+{
+    internal string Code { get; } = code;
+}
+
 internal sealed class AccountService
 {
     public AccountVault Vault { get; }
@@ -72,6 +77,17 @@ internal sealed class AccountService
         await Task.Run(() => { RuntimeHome.RecoverStale(Vault, CanonicalAuthExists() ? ReadCanonicalAuth() : null); RuntimeHome.CleanupStale(Vault.DirectoryPath); }, cancellation).ConfigureAwait(false);
         lock (Vault.SyncRoot) { Installation = installation; SynchronizeCurrentCore(policy); Vault.Save(); }
         Changed?.Invoke();
+    }
+    // A monitor can outlive several Store updates. Resolve the actual installation
+    // before every switch, while the verified desktop is still available.
+    internal async Task BindLiveDesktopAsync(CancellationToken cancellation)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var fresh = await RuntimeLocator.FindAsync(cancellation).ConfigureAwait(false);
+        var running = RuntimeLocator.RunningDesktop(fresh.DesktopPath);
+        if (running == null || !File.Exists(fresh.DesktopPath) || !File.Exists(fresh.CliPath))
+            throw new IOException("Běžící instalaci Codexu se nepodařilo ověřit.");
+        lock (Vault.SyncRoot) Installation = fresh;
     }
     public AccountProfile? SynchronizeCurrent()
     {
@@ -349,11 +365,14 @@ internal sealed class AccountService
             string? workspace;
             lock (Vault.SyncRoot) workspace = Vault.Data.Accounts.Find(a => a.Key == key)?.AccountId;
             await using var client = await OpenLinuxAsync(cancellation, workspace).ConfigureAwait(false);
+            if (OperatingSystem.IsWindows() && verifySource && (!File.Exists(Installation.DesktopPath) || !File.Exists(Installation.CliPath)))
+                throw new SwitchApplyException("installation_changed","Instalace Codexu se během přepnutí změnila.");
             var installation = client?.Installation ?? (File.Exists(Installation.CliPath) && File.Exists(Installation.DesktopPath) ? Installation : await RuntimeLocator.FindAsync(cancellation).ConfigureAwait(false));
             bool Running() => OperatingSystem.IsLinux() ? LinuxDesktopRuntime.Running(cancellation).Length != 0 ||
                 requireCliQuiescence && LinuxTerminalProcesses.AnyRunning(client!.InspectionProcessId, installation.CliPath, cancellation) :
-                desktopRunning?.Invoke() ?? RuntimeLocator.IsDesktopRunning(installation.DesktopPath);
-            if (Running()) throw new InvalidOperationException("Codex가 아직 실행 중입니다. 앱 메뉴에서 완전히 종료해 주세요.");
+                desktopRunning?.Invoke() ?? (OperatingSystem.IsWindows() ? RuntimeLocator.AnyDesktopRunning(installation.DesktopPath) :
+                    RuntimeLocator.IsDesktopRunning(installation.DesktopPath));
+            if (Running()) throw new SwitchApplyException("desktop_busy", "Codex se ještě neukončil.");
             lock (Vault.SyncRoot)
             {
                 _switchTargets = new HashSet<string>(new[] { key, CurrentKey ?? "" });
@@ -364,18 +383,18 @@ internal sealed class AccountService
             lock (Vault.SyncRoot)
             {
                 Installation = installation;
-                var selected = Vault.Data.Accounts.Find(a => a.Key == key) ?? throw new InvalidOperationException("선택한 계정이 삭제됐습니다.");
+                var selected = Vault.Data.Accounts.Find(a => a.Key == key) ?? throw new SwitchApplyException("target_missing", "Vybraný účet už není uložený.");
                 if (policy != null) LinuxClientSession.RequireFile(policy, selected.AccountId); else CheckCredentialBackend(selected);
                 if (AuthDocument.Parse(selected.AuthJson).Key != key) throw new InvalidDataException("선택한 로그인 정보와 계정이 일치하지 않습니다.");
                 var selectedAuth = selected.AuthJson;
                 var before = CanonicalAuthExists() ? ReadCanonicalAuth() : null;
                 if (verifySource && (before == null ? null : AuthDocument.Parse(before).Key) != expectedSource)
-                    throw new InvalidOperationException("로그인 계정이 변경돼 전환을 중단했습니다.");
+                    throw new SwitchApplyException("source_changed", "Během přepnutí se změnil aktivní účet.");
                 if (before != null) { Vault.Data.PreviousDesktopAuthJson = before; if (AuthDocument.Parse(before).Key != key) Vault.Upsert(before); }
                 Vault.Save();
-                if (Running()) throw new InvalidOperationException("Codex가 다시 실행돼 전환을 중단했습니다.");
+                if (Running()) throw new SwitchApplyException("desktop_restarted", "Codex se mezitím znovu spustil.");
                 var now = CanonicalAuthExists() ? ReadCanonicalAuth() : null;
-                if (before != now) throw new InvalidOperationException("다른 프로그램이 로그인 정보를 갱신해 전환을 중단했습니다. 다시 시도해 주세요.");
+                if (before != now) throw new SwitchApplyException("source_refreshed", "Přihlášení se během přepnutí obnovilo.");
                 cancellation.ThrowIfCancellationRequested();
                 SecureFiles.AtomicWriteText(AuthPath, selectedAuth); selected.RequiresApply = false;
                 SynchronizeCurrentCore(policy); Vault.Save();

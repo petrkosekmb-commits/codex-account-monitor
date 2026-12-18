@@ -218,3 +218,15 @@ test('new server version reloads once, never during a pending click or launch',a
  go("reloadForVersion({version:'later'});reloadForVersion({version:'later'})");
  assert.equal(n,1);
 });
+
+test('switch feedback follows the same attempt from failure to verified original account',async()=>{
+ const d=dashboard();await d.ready();
+ vm.runInContext("feedbackRequest=15;state.switcher.lastSwitch={requestedAt:15,status:'error',error:'InvalidOperationException/ApplySwitchAsync.MoveNext'}",d.context);
+ await d.ready();
+ assert.doesNotMatch(d.elements.get('error').textContent+d.elements.get('switcherInfo').innerHTML,/MoveNext|InvalidOperationException/);
+ vm.runInContext("state.switcher.lastSwitch.status='not_applied'",d.context);await d.ready();
+ assert.match(d.elements.get('error').textContent,/Účet se nezměnil/);
+ assert.doesNotMatch(d.elements.get('switcherInfo').innerHTML,/Účet přepnutý/);
+ vm.runInContext("state.switcher.lastSwitch={requestedAt:16,status:'complete'}",d.context);await d.ready();
+ assert.equal(d.elements.get('error').textContent,'');
+});

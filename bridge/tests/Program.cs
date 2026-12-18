@@ -13,6 +13,13 @@ static JsonElement Snapshot(long revision,long? updatedAt,bool waiting)
 static SessionActivityLedger Ledger(){var l=new SessionActivityLedger();l.Discover("chat","owner");l.CompleteDiscovery();return l;}
 static void Check(bool condition,string label){if(!condition)throw new Exception(label);Console.WriteLine("PASS "+label);}
 if(args.FirstOrDefault()=="--desktop-close-fixture"){DesktopCloseFixture.Run(args.ElementAtOrDefault(1)=="refuse");return;}
+int quietChecks=0;
+await DesktopClose.WaitForQuietAsync(()=>++quietChecks==3,_=>Task.CompletedTask,CancellationToken.None);
+Check(quietChecks==7,"late desktop child restarts quiet interval");
+try{await DesktopClose.WaitForQuietAsync(()=>true,_=>Task.CompletedTask,CancellationToken.None);throw new Exception("busy desktop accepted");}
+catch(DesktopCloseException){Check(true,"quiet interval is bounded");}
+try{await DesktopClose.WaitForQuietAsync(()=>false,_=>Task.CompletedTask,new CancellationToken(true));throw new Exception("cancelled close accepted");}
+catch(OperationCanceledException){Check(true,"cancellation stops shutdown check");}
 await DesktopDiscoveryRegression.RunAsync();
 await NativeDesktopRegression.RunAsync();
 var ledger=Ledger();

@@ -247,3 +247,57 @@ test('a lost acknowledgement only settles when the pending plan is gone on the t
  assert.equal(finishRetiredLaunch(state,{...view,pending:null}),true);
  assert.equal(state.lastSwitch.continuationStatus,'superseded');
 });
+
+import {reconcileIdleApply} from '../switch-flow.mjs';
+function interrupted(){
+ const state={automation:{enabled:true},slots:[{id:1,email:'source'},{id:2,email:'target'}],
+   lastSwitch:{planId:'id',id:2,sourceId:1,status:'error',phase:'Applying',accountApplied:false,error:'stack',errorCode:'desktop_busy'}};
+ const view={ready:true,desktop:true,accounts:[{email:'source',current:true},{email:'target',current:false}],
+   pending:{id:'id',phase:'Applying',accountApplied:false,targetEmail:'target',chats:[]}};
+ return {state,view};
+}
+for(const outcome of ['target','unchanged'])test('interrupted apply confirms '+outcome+' without another switch',async()=>{
+ const {state,view}=interrupted(),calls=[];
+ if(outcome==='target')view.accounts.reverse().forEach((a,i)=>a.current=i===0);
+ const result=await reconcileIdleApply(state,view,async(action,args)=>{
+   calls.push([action,args]);return {...view,pending:null,receipt:{planId:'id',action,outcome}};
+ },async()=>{});
+ assert.deepEqual(calls,[['settle-apply',{expectedPlan:'id',sourceEmail:'source',targetEmail:'target',expectedOutcome:outcome}]]);
+ assert.equal(result.pending,null);
+ assert.equal(state.lastSwitch.status,outcome==='target'?'complete':'not_applied');
+ assert.equal(state.lastSwitch.accountApplied,outcome==='target');
+ assert.equal(state.lastSwitch.continuationStatus,'not_requested');
+ assert.equal(state.lastSwitch.error,undefined);
+ assert.equal(state.automation.enabled,true);
+ assert.equal(await reconcileIdleApply(state,view,assert.fail,assert.fail),null);
+});
+for(const mode of ['unavailable','missing','ambiguous','other','different-plan','chat','lost-chat','already-applied','different-target','wrong-phase','closing-target','receipt']){
+ test('never settle uncertain idle apply: '+mode,async()=>{
+  const {state,view}=interrupted();
+  if(mode==='unavailable')view.desktop=false;
+  if(mode==='missing')view.accounts=[];
+  if(mode==='ambiguous')view.accounts[1].current=true;
+  if(mode==='other')view.accounts[0].email='other';
+  if(mode==='different-plan')view.pending.id='new';
+  if(mode==='chat')view.pending.chats=[{state:'Pending'}];
+  if(mode==='lost-chat')state.lastSwitch.threadId='chat';
+  if(mode==='already-applied')view.pending.accountApplied=true;
+  if(mode==='different-target')view.pending.targetEmail='other';
+  if(mode==='wrong-phase')view.pending.phase='Resuming';
+  if(mode==='closing-target'){view.pending.phase=state.lastSwitch.phase='Closing';view.accounts[0].email='target';}
+  if(mode==='receipt')state.lastSwitch.receipt={message:'existing'};
+  assert.equal(await reconcileIdleApply(state,view,assert.fail,assert.fail),null);
+ });
+}
+test('interrupted apply survives lost receipt without dispatching a second request',async()=>{
+ const {state,view}=interrupted();let persisted;
+ await assert.rejects(reconcileIdleApply(state,view,async()=>{throw Error('offline')},async()=>{persisted=structuredClone(state)}));
+ assert.equal(await reconcileIdleApply(persisted,{...view,pending:null,accounts:[]},assert.fail,assert.fail),null);
+ assert.ok(await reconcileIdleApply(persisted,{...view,pending:null},assert.fail,async()=>{}));
+ assert.equal(persisted.lastSwitch.status,'not_applied');
+});
+test('a concurrent plan or wrong receipt cannot be claimed as successful',async()=>{
+ const {state,view}=interrupted();
+ await assert.rejects(reconcileIdleApply(state,view,async()=>({...view,pending:null,receipt:{action:'settle-apply',planId:'other',outcome:'unchanged'}}),async()=>{}));
+ assert.equal(state.lastSwitch.status,'error');
+});

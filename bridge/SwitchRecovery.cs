@@ -28,6 +28,21 @@ internal static class SwitchRecovery
             plan.RequestedAt!=default && t.LastTurnStartedAtMs>plan.RequestedAt.ToUnixTimeMilliseconds();
     }
 
+    // A missing checkpoint is not evidence that the account write failed.
+    // Settle only a chat-free operation after reading the canonical identity.
+    internal static string? IdleOutcome(AccountSwitchPlan? plan,string? expected,string? current,
+        string? source,string? target,bool running,bool connected)
+    {
+        if(plan==null||plan.AccountApplied||plan.Chats.Count!=0||!running||!connected||
+           !Guid.TryParse(expected,out var key)||key==Guid.Empty||expected!=plan.Id||
+           string.IsNullOrEmpty(source)||string.IsNullOrEmpty(target)||source==target||
+           source!=plan.SourceAccountKey||target!=plan.TargetAccountKey)return null;
+        if(plan.Phase is not (SwitchPhase.Applying or SwitchPhase.Closing))return null;
+        if(current==source)return "unchanged";
+        if(current==target&&plan.Phase==SwitchPhase.Applying)return "target";
+        return null;
+    }
+
     internal static bool CanDismiss(AccountSwitchPlan plan,string? current)
         => !plan.AccountApplied && current==plan.SourceAccountKey && current!=plan.TargetAccountKey
            && plan.Phase is not (SwitchPhase.Resuming or SwitchPhase.Finished)

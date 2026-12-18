@@ -122,7 +122,16 @@ test('isolated HTTP switch resolves the current chat from a fresh helper snapsho
           await appendFile(process.env.FAKE_CALLS,JSON.stringify({method,args})+'\\n');
           const view=JSON.parse(await readFile(process.env.FAKE_FIXTURE,'utf8'));
           if(method==='status'&&view.statusDelayMs)await new Promise(resolve=>setTimeout(resolve,view.statusDelayMs));
+          if(method==='settle-apply'){
+            if(!view.pending||view.pending.id!==args.expectedPlan)throw Error('unexpected plan');
+            view.receipt={action:method,planId:args.expectedPlan,outcome:args.expectedOutcome};
+            view.pending=null;return view;
+          }
           if(method==='switch'){
+            if(view.interrupt){
+              for(const notify of this.listeners)notify({notification:'switchProgress',phase:'Applying',planId:'idle-plan',accountApplied:false});
+              throw Object.assign(Error('Desktop busy'),{code:'desktop_busy'});
+            }
             if(view.switchDelayMs)await new Promise(resolve=>setTimeout(resolve,view.switchDelayMs));
             for(const account of view.accounts)account.current=account.email===args.email;
             const chat=view.threads.find(t=>t.id===args.threadId);
@@ -180,6 +189,22 @@ test('isolated HTTP switch resolves the current chat from a fresh helper snapsho
       assert.deepEqual(replies.map(r=>r.status).sort(),[202,409]);
       await waitState(s=>!s.switcher.switching&&s.switcher.lastSwitch?.status==='complete');
       assert.equal((await calls()).filter(c=>c.method==='switch').length,3,'only one additional helper switch was dispatched');
+    });
+    await t.test('fresh status resolves an interrupted idle switch without changing the user or sending a turn',async()=>{
+      await restoreFixture();fixture.interrupt=true;
+      fixture.threads=[thread(a,'completed',1)];await writeFile(fixturePath,JSON.stringify(fixture));
+      const n=(await calls()).length;
+      assert.equal((await post('switch',{id:2,accountOnly:true})).status,202);
+      await waitState(s=>!s.switcher.switching&&s.switcher.lastSwitch?.phase==='Applying');
+      fixture.pending={id:'idle-plan',targetEmail:emails[1],phase:'Applying',accountApplied:false,chats:[]};
+      await writeFile(fixturePath,JSON.stringify(fixture));
+      assert.equal((await post('dismiss-switch',{expectedPlan:'stale'})).status,409);
+      await post('refresh',{});
+      const result=await waitState(s=>s.switcher.lastSwitch?.status==='not_applied'&&!s.refreshing);
+      assert.equal(result.switcher.pending,null);assert.equal(result.activeEmail,emails[0]);
+      const ops=(await calls()).slice(n).filter(c=>!['status','refresh'].includes(c.method));
+      assert.deepEqual(ops.map(c=>c.method),['switch','settle-apply']);
+      assert.equal(ops[1].args.expectedOutcome,'unchanged');
     });
   }finally{
     if(child&&child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}

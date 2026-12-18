@@ -11,7 +11,7 @@ internal static class DesktopClose
     [DllImport("user32.dll",SetLastError=true)]
     private static extern IntPtr SendMessageTimeoutW(IntPtr window,uint message,UIntPtr wParam,IntPtr lParam,uint flags,uint timeout,out UIntPtr result);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint processId);
-    internal static async Task CloseAsync(string executable,CancellationToken cancellation)
+    internal static async Task CloseAsync(string executable,Func<bool> anyDesktopRunning,CancellationToken cancellation)
     {
         var matching=new List<Process>();
         try
@@ -21,20 +21,29 @@ internal static class DesktopClose
                 try { if(string.Equals(WindowsProcessImage.Read(process),executable,StringComparison.OrdinalIgnoreCase))matching.Add(process);else process.Dispose(); }
                 catch(InvalidOperationException){process.Dispose();}
             }
-            if(matching.Count==0)return;
+            if(matching.Count==0)throw new DesktopCloseException("Původní okno Codexu už neběží. Přepnutí bylo zastaveno.");
             var targets=matching.Select(p=>(Process:p,Window:p.MainWindowHandle)).Where(t=>t.Window!=IntPtr.Zero).ToArray();
             if(targets.Length==0)throw new DesktopCloseException("Codex nemá ověřené hlavní okno. Ukonči jej z nabídky aplikace.");
             await CloseTargetsAsync(targets,cancellation);
-            var deadline=DateTimeOffset.UtcNow.AddSeconds(15);
-            while(matching.Any(p=>!p.HasExited))
-            {
-                cancellation.ThrowIfCancellationRequested();
-                if(DateTimeOffset.UtcNow>=deadline)throw new TimeoutException("Codex po zavření okna stále běží. Přihlášení nebylo změněno.");
-                await Task.Delay(100,cancellation);
-            }
+            await WaitForQuietAsync(anyDesktopRunning,ct=>Task.Delay(200,ct),cancellation);
         }
         finally {foreach(var process in matching)process.Dispose();}
     }
+    // Take fresh process snapshots, including children created after WM_ENDSESSION.
+    // Four consecutive quiet samples span 600 ms. Never kill a new process.
+    internal static async Task WaitForQuietAsync(Func<bool> running,Func<CancellationToken,Task> wait,CancellationToken ct)
+    {
+        int quiet=0;
+        for(int i=0;i<75;i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            quiet=running()?0:quiet+1;
+            if(quiet==4)return;
+            await wait(ct);
+        }
+        throw new DesktopCloseException("Codex po zavření okna stále běží. Přihlášení zůstalo beze změny.");
+    }
+
     internal static async Task CloseTargetsAsync((Process Process,IntPtr Window)[] targets,CancellationToken cancellation)
     {
         foreach(var target in targets)

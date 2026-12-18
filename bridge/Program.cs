@@ -35,7 +35,6 @@ internal static class Program
         }
         catch(OperationCanceledException) when(MonitorStop.IsCancellationRequested) { }
     }
-    private static string FailureCode(Exception e) => e.GetType().Name+"/"+string.Join(" > ",new StackTrace(e,false).GetFrames()?.Select(f=>f.GetMethod()).Where(m=>m!=null).Take(8).Select(m=>m!.DeclaringType?.Name+"."+m.Name)??Array.Empty<string>());
     private static string[] Allowed = Array.Empty<string>();
     private static void Send(object message) { lock (OutputLock) Console.WriteLine(JsonSerializer.Serialize(message, Json)); }
     private static bool AllowedEmail(string email) => Allowed.Contains(email, StringComparer.OrdinalIgnoreCase);
@@ -94,6 +93,16 @@ internal static class Program
         }
         MonitorStop.Cancel();Operation?.Cancel();await recheck;await Service.StopAsync();await Sessions.DisposeAsync();Service.ReleaseDesktop();return 0;
     }
+    private static void ClearPending(AccountSwitchPlan expected)
+    {
+        lock(Vault.SyncRoot)
+        {
+            if(!ReferenceEquals(Vault.Data.PendingSwitch,expected))throw new SwitchPreconditionException("Uložený přechod se změnil.");
+            Vault.Data.PendingSwitch=null;
+            try { Vault.Save(); }
+            catch { Vault.Data.PendingSwitch=expected; throw; }
+        }
+    }
     private static async Task Handle(JsonElement msg)
     {
         var id=msg.GetProperty("id").GetInt32();var method=msg.GetProperty("method").GetString();
@@ -106,10 +115,37 @@ internal static class Program
         {
             Operation=new CancellationTokenSource(TimeSpan.FromMinutes(method=="login"?15:10));var ct=Operation.Token;
             if(!Ready){await Service.InitializeAsync(ct);Ready=true;}
+            if(OperatingSystem.IsWindows() && method is "switch" or "resume" or "settle-apply" or "confirm-launch" or "retire-launch" or "skip-launch")
+            {
+                try { await Service.BindLiveDesktopAsync(ct); }
+                catch(IOException){throw new SwitchPreconditionException("Nelze ověřit právě spuštěnou verzi Codexu. Zkontroluj jeho okno a obnov přehled.");}
+            }
             if(method=="initialize"||method=="refresh"){
                 const bool allowResets=false; // Passive refresh never spends saved resets.
                 await Service.SynchronizeCurrentAsync(ct);
                 await Task.WhenAll(Service.Accounts.Where(a=>AllowedEmail(a.Email)).Select(a=>Service.RefreshAccountAsync(a.Key,ct,allowResetCredits:allowResets)));
+            }
+            else if(method=="settle-apply")
+            {
+                // Read-only with respect to the desktop, login and messages.
+                var expected=msg.GetProperty("expectedPlan").GetString();
+                var sourceEmail=msg.GetProperty("sourceEmail").GetString();
+                var targetEmail=msg.GetProperty("targetEmail").GetString();
+                await Service.SynchronizeCurrentAsync(ct);
+                var accounts=Service.Accounts.Where(a=>AllowedEmail(a.Email)).ToArray();
+                var source=accounts.SingleOrDefault(a=>string.Equals(a.Email,sourceEmail,StringComparison.OrdinalIgnoreCase));
+                var target=accounts.SingleOrDefault(a=>string.Equals(a.Email,targetEmail,StringComparison.OrdinalIgnoreCase));
+                var current=await Service.CurrentAccountKeyAsync(ct);
+                var running=RuntimeLocator.IsDesktopRunning(Service.Installation.DesktopPath);
+                lock(Vault.SyncRoot)
+                {
+                    var plan=Vault.Data.PendingSwitch;
+                    var outcome=SwitchRecovery.IdleOutcome(plan,expected,current,source?.Key,target?.Key,running,Sessions.Current.Available);
+                    if(outcome==null||current!=Service.CurrentKey||outcome!=msg.GetProperty("expectedOutcome").GetString())
+                        throw new SwitchPreconditionException("Stav účtu nebo přechodu se změnil. Nic se neopakuje.");
+                    ClearPending(plan!);
+                    receipt=new {planId=expected,action=method,outcome};
+                }
             }
             else if(method=="confirm-launch"||method=="retire-launch"||method=="skip-launch")
             {
@@ -129,9 +165,7 @@ internal static class Program
                             msg.GetProperty("threadId").GetString(),msg.GetProperty("original").GetString(),
                             msg.GetProperty("message").GetString(),Sessions.Threads,method=="skip-launch");
                     if(!valid)throw new SwitchPreconditionException("Spuštění nebo stav přechodu zatím nelze potvrdit.");
-                    Vault.Data.PendingSwitch=null;
-                    try { Vault.Save(); }
-                    catch { Vault.Data.PendingSwitch=plan; throw; }
+                    ClearPending(plan!);
                     receipt=new {planId=expected,accountOnly,action=method};
                 }
             }
@@ -149,12 +183,13 @@ internal static class Program
             else if(method=="dismiss")
             {
                 var pending=Vault.Data.PendingSwitch;
-                if(pending!=null)
-                {
-                    if(!SwitchRecovery.CanDismiss(pending,await Service.CurrentAccountKeyAsync(ct)))throw new SwitchPreconditionException("Přechod už mohl změnit účet nebo odeslat pokračování. Jeho stav je nutné nejprve ověřit.");
-                    lock(Vault.SyncRoot){Vault.Data.PendingSwitch=null;Vault.Save();}
-                }
+                var expected=msg.GetProperty("expectedPlan").GetString();
                 await Service.SynchronizeCurrentAsync(ct);
+                var current=await Service.CurrentAccountKeyAsync(ct);
+                if(pending==null||pending.Id!=expected||current!=Service.CurrentKey||!SwitchRecovery.CanDismiss(pending,current))
+                    throw new SwitchPreconditionException("Přechod se změnil nebo už mohl změnit účet. Ověř jeho stav.");
+                ClearPending(pending);
+                receipt=new {planId=expected,action=method};
             }
             else if(method=="login")
             {
@@ -221,7 +256,7 @@ internal static class Program
                     {
                         try
                         {
-                            if(!RuntimeLocator.IsDesktopRunning(Service.Installation.DesktopPath))
+                            if(!RuntimeLocator.AnyDesktopRunning(Service.Installation.DesktopPath) && File.Exists(Service.Installation.DesktopPath))
                                 Process.Start(plan.Chats.Count==0 ? DesktopLaunch.AccountOnly(Service.Installation.DesktopPath)
                                     : DesktopLaunch.Create(Service.Installation.DesktopPath,plan.Chats.Single().Id))?.Dispose();
                         }
@@ -238,14 +273,17 @@ internal static class Program
         {
             var message=e switch {
                 SwitchPreconditionException condition=>condition.Message,
+                SwitchApplyException apply=>apply.Message+" Změnu přihlášení jsem zastavil. Ověřuji aktivní účet.",
+                DesktopCloseException close=>close.Message,
                 WrongAccountException wrong=>$"Přihlášení vrátilo účet {wrong.ActualEmail}; tato karta očekává {wrong.ExpectedEmail}. Zkontroluj přesnou adresu účtu.",
                 PendingApprovalException=>"Codex hlásí čekání na schválení nebo odpověď uživatele. Nejdřív dokonči čekající požadavek v Codexu.",
                 IncompleteSwitchException=>"Účet nebo pokračování nejsou plně ověřené. Zkontroluj stav a případně obnov připravený přechod.",
                 OperationCanceledException=>"Operace byla zrušena nebo vypršel její čas. Zkontroluj aktuální účet.",
                 TimeoutException when Vault.Data.PendingSwitch?.Phase==SwitchPhase.Launching=>"Codex včas nepotvrdil spojení. Monitor dál ověřuje spuštění bez opakování zprávy.",
-                _=>"Přepnutí selhalo: "+FailureCode(e)+". Účet ani pokračování nejsou ověřené."
+                _ when Vault.Data.PendingSwitch?.Phase==SwitchPhase.Applying=>"Přepnutí se zastavilo při změně účtu. Ověřuji aktivní přihlášení.",
+                _=>"Operaci se nepodařilo ověřit. Zkontroluj stav účtu a Codexu."
             };
-            Send(new{id,error=message,code=method=="switch"&&!dispatched&&e is SwitchPreconditionException?"not_dispatched":null});
+            Send(new{id,error=message,code=e is SwitchApplyException cause?cause.Code:method=="switch"&&!dispatched&&e is SwitchPreconditionException?"not_dispatched":e.GetType().Name});
         }
         finally{Operation?.Dispose();Operation=null;Gate.Release();}
     }
@@ -306,7 +344,7 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
                 throw new SwitchPreconditionException("Před zavřením se úloha změnila. Ověř její stav.");
         }
         SwitchPreflight.RequireCapacity(Service.Accounts.Single(a=>a.Key==Target).Usage,DateTimeOffset.UtcNow);
-        if(AccountOnly){Sessions.RestartDiscovery();await Sessions.WaitForDiscoveryAsync(c);ValidateAccountOnly();}if(Metadata!=null){await Metadata.DisposeAsync();Metadata=null;}if(OperatingSystem.IsWindows()){await DesktopClose.CloseAsync(Service.Installation.DesktopPath,c);Sessions.RestartDiscovery();}else await Backend.CloseDesktopAsync(c);}
+        if(AccountOnly){Sessions.RestartDiscovery();await Sessions.WaitForDiscoveryAsync(c);ValidateAccountOnly();}if(Metadata!=null){await Metadata.DisposeAsync();Metadata=null;}if(OperatingSystem.IsWindows()){await DesktopClose.CloseAsync(Service.Installation.DesktopPath,()=>RuntimeLocator.AnyDesktopRunning(Service.Installation.DesktopPath),c);Sessions.RestartDiscovery();}else await Backend.CloseDesktopAsync(c);}
     public Task ApplyAccountAsync(string key,string? source,CancellationToken c)=>Backend.ApplyAccountAsync(key,source,c);
     public async Task LaunchDesktopAsync(CancellationToken c)
     {
