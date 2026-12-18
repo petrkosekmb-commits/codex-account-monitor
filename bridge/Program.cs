@@ -208,6 +208,14 @@ internal static class Program
                 var target=Service.Accounts.SingleOrDefault(a=>string.Equals(a.Email,email,StringComparison.OrdinalIgnoreCase))
                     ?? throw new SwitchPreconditionException("Vybraný účet nemá uložené přihlášení. Nejdřív jej přihlas v přehledu.");
                 var source=await Service.CurrentAccountKeyAsync(ct);
+                // Automatic selection may predate an external account change.
+                if(method=="switch" && msg.TryGetProperty("expectedSourceEmail",out var expectedSource))
+                {
+                    var expectedEmail=expectedSource.ValueKind==JsonValueKind.String?expectedSource.GetString():null;
+                    var expectedKey=Service.Accounts.SingleOrDefault(a=>AllowedEmail(a.Email)&&
+                        string.Equals(a.Email,expectedEmail,StringComparison.OrdinalIgnoreCase))?.Key;
+                    SwitchPreflight.ValidateSource(expectedKey,source);
+                }
                 SwitchPreflight.Validate(source,target.Key,method=="resume",Vault.Data.PendingSwitch);
                 var threadId=msg.TryGetProperty("threadId",out var tid)&&tid.ValueKind==JsonValueKind.String?tid.GetString():null;
                 if(method=="resume"){

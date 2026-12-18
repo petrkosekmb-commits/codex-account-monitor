@@ -21,11 +21,13 @@ test('isolated HTTP server protects operations, rejects duplicates, and recovers
   async function stop(){if(child&&child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}}
   try{
     for(const file of ['current-chat.mjs','automation-history.mjs','account-health.mjs','state-writer.mjs','account-state.mjs','config.mjs','app.mjs','core.mjs','rpc.mjs','switcher.mjs','switch-flow.mjs','automatic-switch.mjs','index.html'])await cp(new URL(file,source),join(code,file));
+    await mkdir(data,{recursive:true});
+    await writeFile(join(data,'automatic-accounts.json'),JSON.stringify({allowedIds:[2,1]}));
     child=start();let runtime=await ready();
     const headers={'X-Monitor-Key':runtime.key,'Content-Type':'application/json'};
     await t.test('page is served and credentials are required for API reads',async()=>{
       assert.equal((await fetch(url)).status,200);assert.equal((await fetch(url+'/api/state')).status,403);
-      const state=await (await fetch(url+'/api/state',{headers})).json();assert.equal(state.switcher.installed,false);assert.equal(state.slots.length,4);
+      const state=await (await fetch(url+'/api/state',{headers})).json();assert.equal(state.switcher.installed,false);assert.equal(state.slots.length,4);assert.deepEqual(state.automaticAccountIds,[1,2]);
     });
     await t.test('an empty card requires setup before sign-in',async()=>{
       const login=await fetch(url+'/api/login',{method:'POST',headers,body:JSON.stringify({id:1})});
@@ -77,7 +79,7 @@ test('isolated HTTP server protects operations, rejects duplicates, and recovers
       child=start();runtime=await ready();
       const after=await (await fetch(url+'/api/state',{headers:{'X-Monitor-Key':runtime.key}})).json();
       assert.equal(after.slots[0].email,testAddress('new'));assert.equal(after.slots[0].snapshot,null);
-      assert.deepEqual(after.slots[0].history,[]);assert.equal(after.automation.enabled,false);
+      assert.deepEqual(after.slots[0].history,[]);assert.equal(after.automation.enabled,false);assert.deepEqual(after.automaticAccountIds,[1,2]);
       assert.deepEqual(after.slots.slice(1).map(s=>s.email),before.slots.slice(1).map(s=>s.email));
       assert.ok(after.accountMigration===undefined); // Internal archive paths are not exposed publicly.
       const config=JSON.parse(await readFile(join(data,'accounts.json'),'utf8'));

@@ -2,6 +2,8 @@ import {availability,sameEmail} from './core.mjs';
 const publicReasons=new Set([
  'Automatika vypnutá.','Probíhá přepnutí.','Probíhá přihlášení.','Probíhá kontrola nebo jiná operace.',
  'Automatické přepínání je vypnuté.',
+ 'Aktivní účet je mimo automatické přepínání.',
+ 'Zkontroluj nastavení účtů pro automatické přepínání.',
  'Čekám na ověřené spojení s aplikací Codex.',
  'Nejdřív dokonči čekající schválení nebo odpověď v Codexu.',
  'Právě používaný účet se nepodařilo určit.',

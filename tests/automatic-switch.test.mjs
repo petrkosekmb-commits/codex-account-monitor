@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {automaticSwitch} from '../automatic-switch.mjs';
+import {automaticSwitch,automaticStandby} from '../automatic-switch.mjs';
 const now=1800000000000;
 function setup(){
  const slot=(id,used)=>({id,email:`account${id}-fixture`,connected:true,snapshot:{checkedAt:now,limits:{known:true,windows:[{key:'primary',used,resetsAt:now/1000+3600}],credits:{hasCredits:false}}},history:[]});
@@ -208,4 +208,67 @@ test('recovered source permanently retires quota evidence even if its checks lat
  x.state.slots[0].snapshot.checkedAt=now+2000;x.state.slots[0].snapshot.limits.windows[0].used=20;
  await automaticSwitch(x.options);x.state.slots[0].error='temporary';delete x.state.slots[2].error;
  await automaticSwitch(x.options);assert.equal(x.calls.length,0);
+});
+
+test('both directions stay within the selected pair even with more capacity elsewhere',async()=>{
+ for(const id of [1,2]){
+   const x=setup(),source=x.state.slots[id-1],target=x.state.slots[2-id];
+   x.state.activeEmail=source.email;
+   source.snapshot.limits.windows[0].used=100;
+   target.snapshot.limits.windows[0].used=90;
+   x.state.slots[3].snapshot.limits.windows[0].used=0;
+   let args;
+   const send=x.options.switchAccount;
+   x.options.switchAccount=async(...values)=>{args=values;return send(...values);};
+   await automaticSwitch({...x.options,allowedIds:[1,2]});
+   assert.deepEqual(x.calls,[[target.id,'chat']]);
+   assert.equal(args[4],source.email);
+ }
+});
+test('excluded sources and invalid policy never dispatch or retain a queued continuation',async()=>{
+ for(const id of [1,3,4]){
+   const x=setup(),source=x.state.slots[id-1];
+   x.state.activeEmail=source.email;source.snapshot.limits.windows[0].used=100;
+   x.state.automation.waitingContinuation={sourceId:id};
+   await automaticSwitch({...x.options,allowedIds:id===1?[]:[1,2]});
+   assert.deepEqual(x.calls,[]);assert.equal(x.state.automation.waitingContinuation,null);
+   assert.deepEqual(x.state.automation.attempts,{});
+ }
+});
+test('wait for the permitted peer even when excluded accounts become available, then resume only once',async()=>{
+ const x=setup();x.options.allowedIds=[1,2];
+ const peer=x.state.slots[1],outside=x.state.slots[3];
+ peer.snapshot.limits.windows[0].used=100;
+ outside.snapshot.limits.windows[0].duration=10080;outside.snapshot.limits.resetCredits=1;
+ await automaticSwitch(x.options);
+ assert.doesNotMatch(x.state.automation.message,/reset/);
+ assert.equal(x.state.automation.waitingContinuation.turnId,'sample');
+ outside.snapshot.limits.windows[0].used=0;
+ x.options.now+=30000;await automaticSwitch(x.options);
+ assert.deepEqual(x.calls,[]);assert.deepEqual(x.state.automation.attempts,{});
+ peer.snapshot.limits.windows[0].used=65;
+ x.options.now+=30000;await automaticSwitch(x.options);await automaticSwitch(x.options);
+ assert.deepEqual(x.calls,[[2,'chat']]);
+});
+test('witnessed failures, retries and source changes during save obey the same restriction',async()=>{
+ const x=await witnessedFailure();x.options.allowedIds=[1,2];
+ const send=x.options.switchAccount;
+ x.options.switchAccount=async()=>{throw Object.assign(Error('busy'),{code:'not_dispatched'});};
+ await automaticSwitch(x.options);x.options.now+=31000;
+ x.options.switchAccount=send;x.state.slots[1].error='unavailable';
+ await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);
+ delete x.state.slots[1].error;
+ await automaticSwitch(x.options);assert.deepEqual(x.calls,[[2,'chat']]);
+ const y=setup();
+ y.options.save=async()=>{y.state.activeEmail=y.state.slots[3].email;};
+ await automaticSwitch({...y.options,allowedIds:[1,2]});
+ assert.deepEqual(y.calls,[]);assert.deepEqual(y.state.automation.attempts,{});
+});
+test('low capacity lists only allowed backups, never a hidden automatic fallback',()=>{
+ const {state}=setup();
+ state.slots[0].snapshot.limits.windows[0].used=90;
+ assert.deepEqual(automaticStandby(state,[1,2],now),{sourceId:1,readyIds:[2]});
+ state.slots[1].error='retry';
+ assert.deepEqual(automaticStandby(state,[1,2],now),{sourceId:1,readyIds:[]});
+ assert.equal(automaticStandby(state,[2,3],now),null);
 });

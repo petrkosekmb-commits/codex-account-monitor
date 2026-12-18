@@ -1,4 +1,8 @@
-## Account Monitor 0.3.4
+## Account Monitor 0.3.5
+
+Automatické přepínání lze omezit na vybrané karty. V datové složce monitoru vedle souboru `accounts.json` lze vytvořit soubor `automatic-accounts.json` s obsahem `{"allowedIds":[1,2]}`. Změna se načte při restartu monitoru. Bez souboru se používají karty 1 až 4. Seznam musí obsahovat dvě až čtyři různá celá čísla od 1 do 4. Při chybě čtení nebo neplatném nastavení se automatický přechod neprovede.
+
+Zdroj i cíl musí být ve výběru. Když není dostupná povolená náhrada, automatika čeká. Skrytí karty v prohlížeči mění pouze zobrazení. Ruční volba účtu a kontroly limitů zůstávají dostupné pro všechny karty. Zapnutí a vypnutí automatiky ani výměna adresy na kartě nemění seznam povolených čísel.
 
 Před přepnutím se znovu ověří cesta běžící aplikace, i když se od startu monitoru aktualizovala. Po zavření okna monitor několikrát ověří, že procesy Codexu doběhly. Při nejasném výsledku samostatného přepnutí bez chatu porovná uložený plán se skutečně aktivním účtem. Původní účet znamená neprovedené přepnutí. Cílový účet lze potvrdit až ve fázi změny přihlášení. Kontrola nemění účet, nespouští aplikaci ani neposílá zprávy. Pokud identitu nelze ověřit, plán zůstane uložený.
 

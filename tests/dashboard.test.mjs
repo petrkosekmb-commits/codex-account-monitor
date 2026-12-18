@@ -230,3 +230,11 @@ test('switch feedback follows the same attempt from failure to verified original
  vm.runInContext("state.switcher.lastSwitch={requestedAt:16,status:'complete'}",d.context);await d.ready();
  assert.equal(d.elements.get('error').textContent,'');
 });
+
+test('automatic header ignores available manual-only accounts without removing their manual controls',async()=>{
+ const d=dashboard();await d.ready();
+ vm.runInContext('state.automation={enabled:true};state.automaticAccountIds=[1,2];hiddenEmails=[];draw()',d.context);
+ assert.match(d.elements.get('next').textContent,/jen mezi účty 1 a 2/);
+ assert.match(d.elements.get('nextdetail').textContent,/Žádný z vybraných/);
+ assert.match(d.elements.get('switcher').innerHTML,/data-switch="3"/);
+});

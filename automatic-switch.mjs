@@ -2,7 +2,17 @@ import {recordAutomationDecision} from './automation-history.mjs';
 import {availability,sameEmail,weeklyLimitExhausted} from './core.mjs';
 import {currentChat} from './current-chat.mjs';
 
-export async function automaticSwitch({state,switcher,save,switchAccount,now=Date.now()}){
+function eligibleTargets(state,source,allowedIds,now){
+  return state.slots.filter(s=>s.id!==source.id&&allowedIds.includes(s.id)&&s.connected&&!s.error&&availability(s,now).status==='available');
+}
+export function automaticStandby(state,allowedIds,now=Date.now()){
+  const source=state.slots.find(s=>sameEmail(s.email,state.activeEmail));
+  if(!state.automation?.enabled||!source||!allowedIds.includes(source.id)||source.error||
+      availability(source,now).status!=='available'||!source.snapshot.limits.windows.some(w=>w.used>=90))return null;
+  return {sourceId:source.id,readyIds:eligibleTargets(state,source,allowedIds,now).map(s=>s.id)};
+}
+
+export async function automaticSwitch({state,switcher,save,switchAccount,allowedIds=[1,2,3,4],now=Date.now()}){
   const auto=state.automation??={enabled:false,attempts:{},status:'off'};
   let changed=false;
   const setWaiting=value=>{if(JSON.stringify(auto.waitingContinuation??null)!==JSON.stringify(value)){auto.waitingContinuation=value;changed=true;}};
@@ -13,6 +23,10 @@ export async function automaticSwitch({state,switcher,save,switchAccount,now=Dat
   if(switcher.threads?.some(t=>t.waiting))return pause('Nejdřív dokonči čekající schválení nebo odpověď v Codexu.');
   // Track the failure transition, not the start of a potentially long-running turn.
   const source=state.slots.find(s=>sameEmail(s.email,state.activeEmail));
+  if(allowedIds.length<2||(source&&!allowedIds.includes(source.id))){
+    setWaiting(null);
+    return pause(allowedIds.length<2?'Zkontroluj nastavení účtů pro automatické přepínání.':'Aktivní účet je mimo automatické přepínání.');
+  }
   const previous=auto.observedTurns??{};
   // Discovery gaps must not erase the in-progress turn needed to date a failure.
   const retained=Object.fromEntries(Object.entries(previous).filter(([,turn])=>
@@ -95,11 +109,11 @@ export async function automaticSwitch({state,switcher,save,switchAccount,now=Dat
     return pause('Tento vyčerpaný limit už vyvolal jeden pokus. Výsledek ověř ručně.');
   }
   if(selected.lastTurnId&&!auto.waitingContinuation)setWaiting({sourceId:source.id,window,threadId:selected.id,turnId:selected.lastTurnId,queuedAt:now,observedTurnIds:Object.fromEntries((switcher.threads||[]).filter(t=>t.id!==selected.id).map(t=>[t.id,t.lastTurnId??null]))});
-  const candidates=state.slots.filter(s=>s.id!==source.id&&s.connected&&!s.error&&availability(s,now).status==='available');
+  const candidates=eligibleTargets(state,source,allowedIds,now);
   const headroom=s=>Math.min(...s.snapshot.limits.windows.map(w=>100-w.used));
   candidates.sort((a,b)=>headroom(b)-headroom(a)||a.id-b.id);
   const target=candidates[0];
-  if(!target&&state.slots.some(s=>s.connected&&!s.error&&availability(s,now).status==='exhausted'&&weeklyLimitExhausted(s)&&s.snapshot?.limits.resetCredits>0))return pause('Žádný účet nemá ověřený volný limit. Chcete použít uložený reset? Potvrďte jej na kartě vybraného účtu.');
+  if(!target&&state.slots.some(s=>allowedIds.includes(s.id)&&s.connected&&!s.error&&availability(s,now).status==='exhausted'&&weeklyLimitExhausted(s)&&s.snapshot?.limits.resetCredits>0))return pause('Žádný účet nemá ověřený volný limit. Chcete použít uložený reset? Potvrďte jej na kartě vybraného účtu.');
   if(!target)return pause(auto.waitingContinuation?'Čekající chat je uložený. Jakmile bude dostupný ověřený volný účet, automatika naváže.':'Žádný připojený účet nemá ověřený volný zahrnutý limit.');
   const attempt={at:now,sourceId:source.id,targetId:target.id,threadId:selected.id,turnId:selected.lastTurnId??null};
   auto.attempts[attemptKey]=attempt;auto.status='switching';auto.message='Přepínám na účet '+target.id+'.';
@@ -109,13 +123,14 @@ export async function automaticSwitch({state,switcher,save,switchAccount,now=Dat
   await save();
   // Disabling or replacing automation during persistence must cancel the
   // unsent operation. Its reserved attempt is safe to release before dispatch.
-  if(state.automation!==auto||!auto.enabled){
+  if(state.automation!==auto||!auto.enabled||!sameEmail(state.activeEmail,source.email)||
+     !allowedIds.includes(source.id)||!eligibleTargets(state,source,allowedIds,now).includes(target)){
     if(auto.attempts[attemptKey]===attempt)delete auto.attempts[attemptKey];
     if(state.automation?.attempts?.[attemptKey]===attempt)delete state.automation.attempts[attemptKey];
     await save();return false;
   }
   try{
-    const result=await switchAccount(target.id,selected.id,false,selected.lastTurnId);
+    const result=await switchAccount(target.id,selected.id,false,selected.lastTurnId,source.email);
     if(result?.code==='not_dispatched')throw Object.assign(new Error('Příprava zastavena'),{code:result.code});
     auto.retry=null;
     if(state.lastSwitch?.status!=='complete')throw new Error('Přepnutí nebylo potvrzeno.');

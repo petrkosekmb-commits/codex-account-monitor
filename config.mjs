@@ -14,3 +14,17 @@ export async function readAccountConfig(path,fallback){
   catch(error){if(error.code==='ENOENT'&&fallback)return validateAccounts({accounts:fallback});throw new Error('Chybí platný místní accounts.json. Postup najdeš v README. / Create the local accounts.json described in README.');}
   return validateAccounts(value);
 }
+
+// Local policy stays independent of browser visibility, saved sessions and the on/off toggle.
+export async function readAutomaticIds(path){
+  try{
+    const {allowedIds}=JSON.parse(await readFile(path,'utf8'));
+    if(Array.isArray(allowedIds)&&allowedIds.length>=2&&allowedIds.length<=4&&
+       allowedIds.every(id=>Number.isInteger(id)&&id>=1&&id<=4)&&new Set(allowedIds).size===allowedIds.length)
+      return Object.freeze(allowedIds.sort((a,b)=>a-b));
+  }catch(error){
+    if(error.code==='ENOENT')return Object.freeze([1,2,3,4]);
+  }
+  // An invalid or unreadable local policy must never widen the selection.
+  return Object.freeze([]);
+}

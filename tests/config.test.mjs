@@ -37,3 +37,21 @@ test('empty cards accept setup individually and cannot be moved to another slot'
   accounts[0]='Karta 2';
   assert.throws(()=>validateAccounts({accounts}));
 });
+
+test('malformed switch policy does not widen automatic selection',async t=>{
+  const {readAutomaticIds}=await import('../config.mjs');
+  const fs=await import('node:fs/promises');
+  const {join}=await import('node:path');
+  const dir=await fs.mkdtemp(join((await import('node:os')).tmpdir(),'automatic-accounts-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const path=join(dir,'automatic-accounts.json');
+  assert.deepEqual(await readAutomaticIds(path),[1,2,3,4]);
+  for(const allowedIds of [null,undefined,[],[1],[1,1],[0,2],[1,5],[1,'2'],[1,2.1]]){
+    await fs.writeFile(path,JSON.stringify({allowedIds}));
+    assert.deepEqual(await readAutomaticIds(path),[]);
+  }
+  await fs.writeFile(path,'{');
+  assert.deepEqual(await readAutomaticIds(path),[]);
+  await fs.writeFile(path,JSON.stringify({allowedIds:[4,2]}));
+  assert.deepEqual(await readAutomaticIds(path),[2,4]);
+});

@@ -11,10 +11,10 @@ import {EMAILS,record,sameEmail,view,availability,weeklyLimitExhausted} from './
 import {Rpc} from './rpc.mjs';
 import {Switcher,bridgeInstalled} from './switcher.mjs';
 import {runSwitch,reconcileIdleApply,recoverConfirmation,confirmAccountLaunch,finishAccountLaunch,unsentLaunch,newerWork,retireLaunch,finishRetiredLaunch} from './switch-flow.mjs';
-import {automaticSwitch} from './automatic-switch.mjs';
+import {automaticSwitch,automaticStandby} from './automatic-switch.mjs';
 import {currentChat,continuationView,accountOnlyAllowed} from './current-chat.mjs';
 import {observeAccountHealth} from './account-health.mjs';
-import {readAccountConfig,validateAccounts} from './config.mjs';
+import {readAccountConfig,validateAccounts,readAutomaticIds} from './config.mjs';
 const ROOT=dirname(fileURLToPath(import.meta.url));
 const DATA=process.env.ACCOUNT_MONITOR_DATA||join(process.env.USERPROFILE,'Codex','account-monitor');
 const accounts=await readAccountConfig(join(DATA,'accounts.json'),EMAILS);
@@ -40,7 +40,9 @@ try{lock=await open(lockPath,'wx');}catch(openError){
   }
 }
 await lock.writeFile(JSON.stringify({pid:process.pid}));await lock.close();
+const automaticAccountIds=await readAutomaticIds(join(DATA,'automatic-accounts.json'));
 const state=await loadAccountState(statePath,accounts);
+delete state.standby; // Older cached selections may include accounts outside the current policy.
 const key=randomBytes(32).toString('hex');
 const live=new Set();let login=null,busy=false,saveTail=Promise.resolve(),stopping=false;
 let switcher=null,switcherView=null,switching=false,switcherError=null;
@@ -150,11 +152,11 @@ async function cancelLogin(){
   if(old?.bridge){try{await switcher.request('cancel',{},10000);}catch{}return;}
   if(old?.rpc){if(old.loginId)try{await old.rpc.request('account/login/cancel',{loginId:old.loginId},5000);}catch{}live.delete(old.rpc);old.rpc.close();}
 }
-function publicView(){const result=view(state);result.version='0.3.4';result.standby=state.automation?.enabled?state.standby:null;result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
+function publicView(){const result=view(state);result.version='0.3.5';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
   result.automationHistory=publicAutomationHistory(state.automationHistory);
   result.switcher={installed:!!switcher,ready:!!switcherView?.ready,desktop:!!switcherView?.desktop,error:switcherError,switching,
     threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.switcher.canSkip=!switching&&unsentLaunch(state,switcherView);result.switcher.newerWork=newerWork(state,switcherView);result.accountOnlyAllowed=!switching&&!switcherView?.pending&&!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
-async function switchAccount(id,threadId,resume=false,expectedTurnId){
+async function switchAccount(id,threadId,resume=false,expectedTurnId,expectedSourceEmail){
   if(!switcher||!switcherView?.ready||switching||busy||login?.bridge||login?.rpc)throw Object.assign(new Error('Přepínač není připravený nebo právě probíhá jiná operace.'),{code:'not_dispatched'});
   const slot=state.slots.find(s=>s.id===id);if(!slot?.connected)throw new Error('Nejdřív jednou přihlas vybraný účet.');
   if(resume){
@@ -172,7 +174,7 @@ async function switchAccount(id,threadId,resume=false,expectedTurnId){
   switching=true;busy=true;
   try{
     const result=await runSwitch({state,id,threadId,resume,accountOnly:!threadId,save,beforeTurnId,expectedEmail:slot.email,expectedPlan,requireReceipt:true,
-      request:(method,selected)=>switcher.request(method,method==='status'?{}:{email:slot.email,threadId:selected,beforeTurnId,expectedPlan,accountOnly:!threadId},method==='status'?10000:11*60*1000),
+      request:(method,selected)=>switcher.request(method,method==='status'?{}:{email:slot.email,threadId:selected,beforeTurnId,expectedPlan,accountOnly:!threadId,expectedSourceEmail},method==='status'?10000:11*60*1000),
       apply:result=>{switcherView=result;applySwitcherView();}});
     if(result.ok)switcherError=null;
     else if(!threadId&&['Applying','Closing'].includes(switcherView?.pending?.phase)){
@@ -349,11 +351,7 @@ const automaticTimer=setInterval(async()=>{
     const hadPlan=!!switcherView?.pending||!!state.lastSwitch?.settlingApply;
     await refresh(false);
     if(hadPlan&&!switcherView?.pending)return;
-    const active=state.slots.find(s=>sameEmail(s.email,state.activeEmail));
-    const remaining=active&&availability(active).status==='available'?Math.min(...active.snapshot.limits.windows.map(w=>100-w.used)):null;
-    state.standby=remaining!==null&&remaining<=10?{sourceId:active.id,
-      readyIds:state.slots.filter(s=>s!==active&&s.connected&&!s.error&&availability(s).status==='available').map(s=>s.id)}:null;
-    await automaticSwitch({state,switcher:{...switcherView,switching},save,switchAccount});
+    await automaticSwitch({state,switcher:{...switcherView,switching},save,switchAccount,allowedIds:automaticAccountIds});
   }catch{state.automation.enabled=false;state.automation.status='error';state.automation.message='Kontrola automatiky selhala; stav ověř ručně.';recordAutomationDecision(state,switcherView,state.automation.message);await save().catch(()=>{});}
   finally{autoBusy=false;}
 },30000);
