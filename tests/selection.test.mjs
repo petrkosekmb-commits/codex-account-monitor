@@ -7,7 +7,7 @@ const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
 new vm.Script(script);
 
 test('dashboard has no chat picker or pinned-chat configuration',()=>{
- assert.doesNotMatch(script,/selectedThread|automationThread|<select/);
+ assert.doesNotMatch(script,/selectedThread|automationThread|<select(?! name="slot")/);
  assert.match(script,/state\.continuation/);
 });
 

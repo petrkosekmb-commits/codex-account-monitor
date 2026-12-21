@@ -20,7 +20,7 @@ test('isolated HTTP server protects operations, rejects duplicates, and recovers
   async function ready(){for(let n=0;n<80;n++){try{const runtime=JSON.parse(await readFile(join(data,'runtime.json'),'utf8'));const r=await fetch(url+'/api/state',{headers:{'X-Monitor-Key':runtime.key},signal:AbortSignal.timeout(500)});if(r.ok)return runtime;}catch{}await pause(100);}throw new Error('Isolated server did not start');}
   async function stop(){if(child&&child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}}
   try{
-    for(const file of ['current-chat.mjs','automation-history.mjs','account-health.mjs','state-writer.mjs','account-state.mjs','config.mjs','app.mjs','core.mjs','rpc.mjs','switcher.mjs','switch-flow.mjs','automatic-switch.mjs','index.html'])await cp(new URL(file,source),join(code,file));
+    for(const file of ['current-chat.mjs','automation-history.mjs','account-health.mjs','state-writer.mjs','account-state.mjs','config.mjs','readiness.mjs','app.mjs','core.mjs','rpc.mjs','switcher.mjs','switch-flow.mjs','automatic-switch.mjs','index.html'])await cp(new URL(file,source),join(code,file));
     await mkdir(data,{recursive:true});
     await writeFile(join(data,'automatic-accounts.json'),JSON.stringify({allowedIds:[2,1]}));
     child=start();let runtime=await ready();
@@ -33,6 +33,15 @@ test('isolated HTTP server protects operations, rejects duplicates, and recovers
       const login=await fetch(url+'/api/login',{method:'POST',headers,body:JSON.stringify({id:1})});
       assert.equal(login.status,409);
       assert.match((await login.json()).error,/nastav účet/);
+    });
+    await t.test('off mode blocks login, reset and manual switches without deleting sessions',async()=>{
+      for(const path of ['switch','resume','reset-credit','login','replace-account']){
+        const result=await fetch(url+'/api/'+path,{method:'POST',headers,body:JSON.stringify({id:3})});
+        assert.equal(result.status,409);
+      }
+      const state=await (await fetch(url+'/api/state',{headers})).json();
+      assert.deepEqual(state.modes,['auto','auto','off','off']);
+      assert.equal(state.slots[2].availability.status,'off');
     });
     await t.test('foreign origins cannot invoke local operations',async()=>{
       assert.equal((await fetch(url+'/api/refresh',{method:'POST',headers:{...headers,Origin:'https://example.com'}})).status,403);
@@ -123,7 +132,7 @@ test('isolated HTTP switch resolves the current chat from a fresh helper snapsho
   async function waitState(predicate){for(let n=0;n<100;n++){try{const value=await state();if(predicate(value))return value;}catch{}await pause(30);}throw new Error('Fixture state did not settle');}
   const calls=async()=>{try{return (await readFile(callsPath,'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);}catch(e){if(e.code==='ENOENT')return [];throw e;}};
   try{
-    for(const file of ['current-chat.mjs','automation-history.mjs','account-health.mjs','state-writer.mjs','account-state.mjs','config.mjs','app.mjs','core.mjs','rpc.mjs','switch-flow.mjs','automatic-switch.mjs','index.html'])await cp(new URL(file,source),join(code,file));
+    for(const file of ['current-chat.mjs','automation-history.mjs','account-health.mjs','state-writer.mjs','account-state.mjs','config.mjs','readiness.mjs','app.mjs','core.mjs','rpc.mjs','switch-flow.mjs','automatic-switch.mjs','index.html'])await cp(new URL(file,source),join(code,file));
     await mkdir(data,{recursive:true});await writeFile(join(data,'accounts.json'),JSON.stringify({accounts:emails}));await writeFile(fixturePath,JSON.stringify(fixture));
     // The only transport is a fixture file. No real bridge, Codex home, login,
     // process shutdown or continuation message is reachable from this test.
@@ -161,9 +170,22 @@ test('isolated HTTP switch resolves the current chat from a fresh helper snapsho
     child=spawn(process.execPath,[join(code,'app.mjs')],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,ACCOUNT_MONITOR_DATA:data,ACCOUNT_MONITOR_PORT:String(port),ACCOUNT_MONITOR_CODEX:join(root,'unavailable-codex.exe'),FAKE_FIXTURE:fixturePath,FAKE_CALLS:callsPath}});
     for(let n=0;n<100;n++){try{const runtime=JSON.parse(await readFile(join(data,'runtime.json'),'utf8'));headers={'X-Monitor-Key':runtime.key,'Content-Type':'application/json'};break;}catch{}await pause(30);}
     assert.ok(headers);await waitState(s=>s.switcher.ready&&!s.refreshing);
+    await t.test('modes constrain the exact list passed to the helper and survive reload',async()=>{
+      const initial=(await state()).modes;
+      const modes=['auto','auto','manual','off'];
+      assert.equal((await post('modes',{expected:initial,modes})).status,200);
+      await waitState(s=>!s.refreshing);
+      assert.deepEqual((await calls()).filter(c=>c.method==='refresh').at(-1).args.monitored,emails.slice(0,3));
+      const saved=JSON.parse(await readFile(join(data,'automatic-accounts.json'),'utf8'));
+      assert.deepEqual(saved,{version:2,allowedIds:[1,2],manualIds:[3]});
+      assert.equal((await post('modes',{expected:initial,modes})).status,409);
+      assert.equal((await post('switch',{id:4})).status,409);
+      assert.equal((await post('modes',{expected:modes,modes:initial})).status,200);
+      await waitState(s=>!s.refreshing);
+    });
     await t.test('public continuation is read-only current work without a chat picker',async()=>{
       assert.equal((await state()).continuation.threadId,a);
-      assert.doesNotMatch(await (await fetch(url)).text(),/<select|automationThread/);
+      assert.doesNotMatch(await (await fetch(url)).text(),/<select(?! name="slot")|automationThread/);
     });
     await t.test('legacy requested chat cannot override newly running task',async()=>{
       fixture.threads=[thread(a,'completed',1),thread(b,'inProgress',2)];await writeFile(fixturePath,JSON.stringify(fixture));

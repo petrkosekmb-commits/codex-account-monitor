@@ -2,9 +2,7 @@ import {recordAutomationDecision} from './automation-history.mjs';
 import {availability,sameEmail,weeklyLimitExhausted} from './core.mjs';
 import {currentChat} from './current-chat.mjs';
 
-function eligibleTargets(state,source,allowedIds,now){
-  return state.slots.filter(s=>s.id!==source.id&&allowedIds.includes(s.id)&&s.connected&&!s.error&&availability(s,now).status==='available');
-}
+import {eligibleTargets} from './readiness.mjs';
 export function automaticStandby(state,allowedIds,now=Date.now()){
   const source=state.slots.find(s=>sameEmail(s.email,state.activeEmail));
   if(!state.automation?.enabled||!source||!allowedIds.includes(source.id)||source.error||
@@ -113,7 +111,7 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
   const headroom=s=>Math.min(...s.snapshot.limits.windows.map(w=>100-w.used));
   candidates.sort((a,b)=>headroom(b)-headroom(a)||a.id-b.id);
   const target=candidates[0];
-  if(!target&&state.slots.some(s=>allowedIds.includes(s.id)&&s.connected&&!s.error&&availability(s,now).status==='exhausted'&&weeklyLimitExhausted(s)&&s.snapshot?.limits.resetCredits>0))return pause('Žádný účet nemá ověřený volný limit. Chcete použít uložený reset? Potvrďte jej na kartě vybraného účtu.');
+  if(!target&&state.slots.some(s=>allowedIds.includes(s.id)&&s.connected&&!s.error&&!s.requiresReauthentication&&availability(s,now).status==='exhausted'&&weeklyLimitExhausted(s)&&s.snapshot?.limits.resetCredits>0))return pause('Žádný účet nemá ověřený volný limit. Chcete použít uložený reset? Potvrďte jej na kartě vybraného účtu.');
   if(!target)return pause(auto.waitingContinuation?'Čekající chat je uložený. Jakmile bude dostupný ověřený volný účet, automatika naváže.':'Žádný připojený účet nemá ověřený volný zahrnutý limit.');
   const attempt={at:now,sourceId:source.id,targetId:target.id,threadId:selected.id,turnId:selected.lastTurnId??null};
   auto.attempts[attemptKey]=attempt;auto.status='switching';auto.message='Přepínám na účet '+target.id+'.';

@@ -1,6 +1,14 @@
+## Account Monitor 0.3.7
+
+V přehledu otevřete Režimy účtů. Aktivní účty jsou zařazené do automatiky, pouze ruční zůstávají sledované. Vypnuté účty se nekontrolují a nelze je vybrat k přepnutí. Přihlašovací údaje zůstanou v místním trezoru. U staršího souboru automatic-accounts.json budou karty mimo allowedIds vypnuté. Nastavení verze 2 používá také manualIds. Skrytí karty je pouze volba zobrazení.
+
+Kontrola probíhá při zapnuté automatice každých 30 sekund. Při 80 % využití sledujte přihlášení náhrady, při 90 % dostupnost a při 95 % varování. Přechod vyžaduje potvrzené vyčerpání a ověřený cíl. Uložená úloha má platnost nejvýše 24 hodin. Nová práce nebo změna úlohy čekání ruší. Po nejasném výsledku se odeslání neopakuje. Reset vyžaduje ruční potvrzení.
+
+Stav přenosu do Home Assistantu lze sledovat nastavením ACCOUNT_MONITOR_HA_STATUS na místní soubor JSON s poli at (čas ISO), delivery (ok) a monitor_online (true). Kontrola čte pouze stav přenosu.
+
 ## Account Monitor 0.3.6
 
-Pokud monitor nemůže přečíst platný výběr účtů, ukáže červené upozornění a zablokuje zapnutí automatiky i přes místní rozhraní. Dříve zapnutou automatiku lze vypnout. Ruční přepínání zůstává dostupné. Opravte soubor `automatic-accounts.json` a restartujte monitor. Při chybějícím souboru zůstává výchozí výběr dané edice.
+Pokud monitor nemůže přečíst platný výběr účtů, ukáže červené upozornění a zablokuje zapnutí automatiky i přes místní rozhraní. Dříve zapnutou automatiku lze vypnout. Při nečitelném souboru jsou kontroly všech karet pozastavené. Opravte soubor `automatic-accounts.json` a restartujte monitor. Při chybějícím souboru zůstává výchozí výběr dané edice.
 
 Instalátor před kopírováním i po něm ověří úplnost a kontrolní součty souborů pomocníka. Před spuštěním instalátoru porovnejte také SHA256 staženého archivu s údajem u vydání.
 
@@ -79,7 +87,7 @@ Místní přehled limitů čtyř účtů, kruhový odpočet do očekávané obno
 
 Požadavky: Windows, Codex desktop a místní CLI, Node.js 20+, PowerShell 7 a .NET SDK 10.0.4xx pro sestavení pomocníka.
 
-Veřejná edice začíná čtyřmi prázdnými kartami. Na kartě zvol Nastavit účet, zadej vlastní adresu a poté zvol Připojit účet. Vlastní seznam má přednost v místním souboru accounts.json v datové složce; obsahuje objekt s polem accounts se čtyřmi různými adresami. Při zastaveném monitoru lze adresu nahradit nebo účty přeskládat. Verze 0.2.7 nejprve zálohuje původní stav do místní složky backups, zachová historii podle identity a nový účet založí bez starých limitů. Automatika se při změně seznamu vypne. Vyřazené přihlášení zůstává chráněné místně pro případ návratu, ale účet se nekontroluje ani nenabízí k přepnutí. Nedokončený přechod nejprve dokončete s původním seznamem. Provozní data jsou v %USERPROFILE%\Codex\account-monitor. Přihlašovací údaje součástí zdrojů nejsou.
+Veřejná edice začíná čtyřmi prázdnými kartami. Na kartě zvol Nastavit účet, zadej vlastní adresu a poté zvol Připojit účet. Vlastní seznam má přednost v místním souboru accounts.json v datové složce; obsahuje objekt s polem accounts se čtyřmi různými adresami. Při zastaveném monitoru lze adresu nahradit nebo účty přeskládat. Verze 0.2.7 nejprve zálohuje původní stav do místní složky backups, zachová historii podle identity a nový účet založí bez starých limitů. Automatika se při změně seznamu vypne. Vyřazené přihlášení zůstává chráněné místně pro případ návratu, ale účet se nekontroluje ani nenabízí k přepnutí. Nedokončený přechod nejprve dokončete s původním seznamem. Provozní data jsou v %LOCALAPPDATA%\CodexAccountMonitor. Přihlašovací údaje součástí zdrojů nejsou.
 
 Spusťte bridge/Build.ps1, potom Install.ps1 a Spustit-prehled.cmd. Zdrojový ZIP neobsahuje sestavené binární soubory; sestavení je nutné. Skript ověřuje otisk připnutých zdrojů codex-switch a spouští 20 regresních kontrol. Přehled: http://127.0.0.1:55163. Účty se připojují oficiálním přihlášením v prohlížeči.
 

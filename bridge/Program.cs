@@ -14,6 +14,13 @@ internal static class Program
     private static CancellationTokenSource? Operation;
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static bool Ready;
+    private static bool DesktopConflict()
+    {
+        if(!OperatingSystem.IsWindows())return false;
+        try { RuntimeLocator.RunningDesktop();return false; }
+        catch(IOException){return true;}
+        catch(Exception){return true;}
+    }
     private static readonly CancellationTokenSource MonitorStop = new();
     private static async Task RecheckWaitingAsync()
     {
@@ -59,7 +66,8 @@ internal static class Program
             }
         }).ToArray();
         var pending=Vault.Data.PendingSwitch;
-        return new { receipt, ready=Ready, accounts, desktop=Sessions.Current.Available,
+        var desktopConflict=DesktopConflict();
+        return new { receipt, desktopConflict, ready=Ready&&!desktopConflict, accounts, desktop=Sessions.Current.Available&&!desktopConflict,
             threads=Sessions.Threads.Select(t=>new {t.Id,t.Title,t.Status,t.Waiting,t.Goal,t.ResumeState,t.LastTurnId,t.LastMessageId,t.LastTurnStatus,t.LastTurnStartedAtMs,t.LastTurnErrorCode,t.LastTurnCompletedAtMs}),
             pending=pending==null?null:new { pending.Id, targetEmail=Service.Accounts.SingleOrDefault(a=>a.Key==pending.TargetAccountKey)?.Email,phase=pending.Phase.ToString(), pending.AccountApplied,
                 error=pending.Error==null?null:"Přechod není dokončený. Ověř stav jednotlivých chatů.",
@@ -123,7 +131,10 @@ internal static class Program
             if(method=="initialize"||method=="refresh"){
                 const bool allowResets=false; // Passive refresh never spends saved resets.
                 await Service.SynchronizeCurrentAsync(ct);
-                await Task.WhenAll(Service.Accounts.Where(a=>AllowedEmail(a.Email)).Select(a=>Service.RefreshAccountAsync(a.Key,ct,allowResetCredits:allowResets)));
+                // Only explicitly monitored slots are queried. An empty selection contacts no accounts.
+                var enabled=msg.TryGetProperty("monitored",out var list)
+                    ? list.Deserialize<string[]>()??Array.Empty<string>() : Array.Empty<string>();
+                await Task.WhenAll(Service.Accounts.Where(a=>AllowedEmail(a.Email)&&enabled.Contains(a.Email,StringComparer.OrdinalIgnoreCase)).Select(a=>Service.RefreshAccountAsync(a.Key,ct,allowResetCredits:allowResets)));
             }
             else if(method=="settle-apply")
             {

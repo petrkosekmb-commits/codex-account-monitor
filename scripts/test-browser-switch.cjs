@@ -126,6 +126,16 @@ const fs=require('fs'),assert=require('assert/strict');
   fixture.activeEmail=null;fixture.available=[];await page.evaluate(()=>update());
   assert.equal(await page.locator('#cards button[data-replace]:visible').count(),4);
   assert.equal(await page.locator('#cards button[data-id]').count(),0);
+  fixture.modes=['auto','auto','off','off'];
+  fixture.readiness={code:'waiting',level:95,text:'Bez volné náhrady.',nextAt:Date.now()+60000};
+  await page.evaluate(()=>update());
+  await page.locator('#modePanel summary').click();
+  assert.equal(await page.locator('#modeForm select').count(),4);
+  assert.equal(await page.locator('#modeForm select').nth(2).inputValue(),'off');
+  assert.match(await page.locator('#readiness').innerText(),/Bez volné náhrady/);
+  await page.locator('#modeForm select').nth(2).selectOption('manual');
+  await page.evaluate(()=>update());
+  assert.equal(await page.locator('#modeForm select').nth(2).inputValue(),'manual');
   assert.deepEqual(errors,[]);
   console.log('PASS: pointer and keyboard survive refresh; one pending request; cancellation releases rendering; visible pending and error; no live writes.');
  }finally{await browser.close();}

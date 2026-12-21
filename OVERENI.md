@@ -1,3 +1,7 @@
+## Account Monitor 0.3.7
+
+Kontroly pokrývají režimy účtů, omezení kontrol na povolené karty, prahy připravenosti, čerstvost údajů, dostupnost pomocníka, stav přenosu a ruční potvrzení resetů. Simulace používají zkušební účty a neodesílají zprávy do skutečných konverzací.
+
 ## Account Monitor 0.3.6
 
 Prošlo 235 testů Node, sestavení a regresní kontroly pomocníka i přenosu zpráv. Test v Edge se simulovanými účty ověřil stav tlačítka při neplatném výběru a dostupnost ručního přepnutí. Testovací kopie instalace ověřila kontrolní součty pomocníka a odmítnutí poškozeného i rozšířeného balíčku.
