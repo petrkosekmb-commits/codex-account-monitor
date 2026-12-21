@@ -231,6 +231,21 @@ test('switch feedback follows the same attempt from failure to verified original
  assert.equal(d.elements.get('error').textContent,'');
 });
 
+test('invalid selection prevents enabling but preserves disabling and manual controls',async()=>{
+ const d=dashboard();await d.ready();
+ const toggle=d.elements.get('automationToggle');
+ for(const enabled of [false,true]){
+  vm.runInContext('state.automaticAccountIds=[];state.automation={enabled:'+enabled+'};draw()',d.context);
+  assert.equal(toggle.disabled,!enabled);
+  assert.match(toggle.textContent,enabled?/Vypnout/:/Neplatný výběr/);
+  assert.match(d.elements.get('nextdetail').textContent,/automatic-accounts\.json/);
+  assert.match(d.elements.get('switcher').innerHTML,/data-switch="3"/);
+ }
+ vm.runInContext('state.automaticAccountIds=[1,2];state.automation.enabled=false;draw()',d.context);
+ assert.equal(toggle.disabled,false);
+ assert.match(toggle.textContent,/Zapnout/);
+});
+
 test('automatic header ignores available manual-only accounts without removing their manual controls',async()=>{
  const d=dashboard();await d.ready();
  vm.runInContext('state.automation={enabled:true};state.automaticAccountIds=[1,2];hiddenEmails=[];draw()',d.context);

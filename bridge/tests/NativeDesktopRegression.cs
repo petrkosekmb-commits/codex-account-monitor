@@ -218,7 +218,8 @@ internal static class NativeDesktopRegression
         {
             await pipe.WaitForConnectionAsync(token);
             using var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 4096, true);
-            using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 4096, true) { AutoFlush = true };
+            // Write complete frames directly. A buffered writer flushes again on disposal after the client disconnects.
+            ValueTask SendAsync(string frame) => pipe.WriteAsync(Encoding.UTF8.GetBytes(frame + "\n"), token);
             while (await reader.ReadLineAsync(token) is string line)
             {
                 using var doc = JsonDocument.Parse(line);
@@ -228,17 +229,17 @@ internal static class NativeDesktopRegression
                     rpc.GetProperty("params").GetProperty("threadId").GetString() == Other)
                 {
                     EphemeralUnsupportedRequests++;
-                    await writer.WriteLineAsync(JsonSerializer.Serialize(new { id = rpc.GetProperty("id"), error = new { code = -32000, message = "ephemeral threads do not support " + method } }));
+                    await SendAsync(JsonSerializer.Serialize(new { id = rpc.GetProperty("id"), error = new { code = -32000, message = "ephemeral threads do not support " + method } }));
                     continue;
                 }
                 if (OtherHistoryError != null && rpc.GetProperty("method").GetString() == "thread/turns/list" &&
                     rpc.GetProperty("params").GetProperty("threadId").GetString() == Other)
                 {
-                    await writer.WriteLineAsync(JsonSerializer.Serialize(new { id = rpc.GetProperty("id"), error = new { code = -32000, message = OtherHistoryError } }));
+                    await SendAsync(JsonSerializer.Serialize(new { id = rpc.GetProperty("id"), error = new { code = -32000, message = OtherHistoryError } }));
                     continue;
                 }
                 var result = Reply(rpc.GetProperty("method").GetString(), rpc.GetProperty("params"));
-                await writer.WriteLineAsync(JsonSerializer.Serialize(new { id = rpc.GetProperty("id"), result }));
+                await SendAsync(JsonSerializer.Serialize(new { id = rpc.GetProperty("id"), result }));
             }
         }
 

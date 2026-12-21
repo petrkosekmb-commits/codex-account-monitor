@@ -1,3 +1,9 @@
+## Account Monitor 0.3.6
+
+Pokud monitor nemůže přečíst platný výběr účtů, ukáže červené upozornění a zablokuje zapnutí automatiky i přes místní rozhraní. Dříve zapnutou automatiku lze vypnout. Ruční přepínání zůstává dostupné. Opravte soubor `automatic-accounts.json` a restartujte monitor. Při chybějícím souboru zůstává výchozí výběr dané edice.
+
+Instalátor před kopírováním i po něm ověří úplnost a kontrolní součty souborů pomocníka. Před spuštěním instalátoru porovnejte také SHA256 staženého archivu s údajem u vydání.
+
 ## Account Monitor 0.3.5
 
 Automatické přepínání lze omezit na vybrané karty. V datové složce monitoru vedle souboru `accounts.json` lze vytvořit soubor `automatic-accounts.json` s obsahem `{"allowedIds":[1,2]}`. Změna se načte při restartu monitoru. Bez souboru se používají karty 1 až 4. Seznam musí obsahovat dvě až čtyři různá celá čísla od 1 do 4. Při chybě čtení nebo neplatném nastavení se automatický přechod neprovede.

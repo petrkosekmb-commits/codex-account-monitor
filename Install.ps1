@@ -1,6 +1,24 @@
 param([string]$StageOnlyPath)
 $ErrorActionPreference = 'Stop'
 if(-not(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bridge\publish\CodexSwitch.exe'))){throw 'Chybi sestaveny pomocnik. Nejdriv spustte bridge\Build.ps1 nebo pouzijte kompletni Windows balicek.'}
+function Test-MonitorBridge {
+    param([string]$Directory)
+    $manifestPath = Join-Path $Directory 'integrity.json'
+    $expected = (Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json).PSObject.Properties
+    $files = @(Get-ChildItem -LiteralPath $Directory -Force | Where-Object Name -ne 'integrity.json')
+    if ($files.Count -ne @($expected).Count -or 'CodexSwitch.exe' -notin $files.Name -or 'CodexMonitorRelay.exe' -notin $files.Name) {
+        throw 'Neuplny nebo neocekavany obsah slozky pomocnika.'
+    }
+    foreach ($file in $files) {
+        $hash = $expected[$file.Name].Value
+        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $hash -notmatch '^[0-9a-f]{64}$' -or
+            (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $hash) {
+            throw ('Overeni pomocnika selhalo pro soubor ' + $file.Name)
+        }
+    }
+}
+Test-MonitorBridge (Join-Path $PSScriptRoot 'bridge\publish')
 $catalogRoot = Join-Path $env:LOCALAPPDATA 'CodexAccountMonitorTools'
 if ($StageOnlyPath) { $catalogRoot = $StageOnlyPath }
 $installPath = Join-Path $catalogRoot 'plugins\account-monitor'
@@ -21,6 +39,7 @@ foreach($entry in @('ContinuationReceipt.cs','MonitorOwnership.cs','SwitchPrefli
     $from=Join-Path (Join-Path $PSScriptRoot 'bridge') $entry
     if(Test-Path -LiteralPath $from){Copy-Item -LiteralPath $from -Destination (Join-Path $installPath 'bridge') -Recurse}
 }
+Test-MonitorBridge (Join-Path $installPath 'bridge\publish')
 $marketplaceDir = Join-Path $catalogRoot '.agents\plugins'
 New-Item -ItemType Directory -Path $marketplaceDir -Force | Out-Null
 $catalog = @{ name='codex-account-overview-public'; owner=@{name='Account Monitor contributors'}; plugins=@(@{name='account-monitor';source=@{source='local';path='./plugins/account-monitor'};policy=@{installation='AVAILABLE';authentication='ON_INSTALL'};category='Productivity'}) }

@@ -85,6 +85,20 @@ test('isolated HTTP server protects operations, rejects duplicates, and recovers
       const config=JSON.parse(await readFile(join(data,'accounts.json'),'utf8'));
       assert.equal(config.accounts[0],testAddress('new'));
     });
+    await t.test('bad account selection blocks enabling without blocking disable',async()=>{
+      await stop();
+      await writeFile(join(data,'automatic-accounts.json'),JSON.stringify({allowedIds:[1,1]}));
+      child=start();runtime=await ready();
+      const h={'X-Monitor-Key':runtime.key,'Content-Type':'application/json'};
+      const set=enabled=>fetch(url+'/api/automation',{method:'POST',headers:h,body:JSON.stringify({enabled})});
+      const result=await set(true);
+      assert.equal(result.status,409);
+      assert.match((await result.json()).error,/automatic-accounts\.json/);
+      assert.equal((await set(false)).status,200);
+      const state=await (await fetch(url+'/api/state',{headers:h})).json();
+      assert.deepEqual(state.automaticAccountIds,[]);
+      assert.equal(state.automation.enabled,false);
+    });
   }finally{
     await stop();
     const absolute=resolve(root),temporary=resolve(tmpdir())+sep;

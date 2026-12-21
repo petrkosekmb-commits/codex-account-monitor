@@ -32,6 +32,16 @@ const fs=require('fs'),assert=require('assert/strict');
    assert.equal(await background(toggle),enabled?'rgb(19, 122, 67)':'rgb(186, 38, 55)');
    assert.match(await toggle.textContent(),enabled?/Vypnout/:/Zapnout/);
   }
+  fixture.automaticAccountIds=[];
+  for(const enabled of [false,true]){
+   fixture.automation={enabled};await page.evaluate(()=>update());
+   assert.equal(await toggle.isDisabled(),!enabled);
+   assert.equal(await background(toggle),'rgb(186, 38, 55)');
+   assert.match(await page.locator('#nextdetail').textContent(),/automatic-accounts\.json/);
+   assert.equal(await button.isEnabled(),true);
+  }
+  fixture.automaticAccountIds=[1,2];fixture.automation={enabled:false};
+  await page.evaluate(()=>update());assert.equal(await toggle.isEnabled(),true);
   const currentColor=await background(current);await current.hover();
   assert.equal(await background(current),currentColor);
   const normal=await background(button);await button.hover();

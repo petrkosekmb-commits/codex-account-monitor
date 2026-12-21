@@ -1,3 +1,9 @@
+## Account Monitor 0.3.6
+
+Prošlo 235 testů Node, sestavení a regresní kontroly pomocníka i přenosu zpráv. Test v Edge se simulovanými účty ověřil stav tlačítka při neplatném výběru a dostupnost ručního přepnutí. Testovací kopie instalace ověřila kontrolní součty pomocníka a odmítnutí poškozeného i rozšířeného balíčku.
+
+Živé účty nebyly přepínány. Kontrola limitů ani automatika neuplatňuje reset. Použití resetu vyžaduje samostatné ruční potvrzení.
+
 ## Account Monitor 0.3.1
 
 Při přepnutí bez chatu se Codex spustí bez odkazu na vlákno. Pokud se aplikaci nepodaří otevřít, monitor po krátké prodlevě znovu ověří, zda běží, a může ji ještě jednou spustit. Rozběhnutou aplikaci pod správným účtem rozpozná i po ručním otevření. Potvrdí pouze přechod bez chatu, u kterého už byla změna účtu provedena. Neodesílá přitom žádnou zprávu. Při další aktualizaci se nečinná stránka přehledu sama načte znovu.
