@@ -1,3 +1,7 @@
+## Account Monitor 0.3.9
+
+Kontrola v prohlížeči ověřuje trvalou viditelnost a umístění resetu, zablokování při přepínání a nejistém odeslání, zrušení dialogu a oba typy potvrzeného zrušení na zkušebních datech.
+
 ## Account Monitor 0.3.8
 
 Testy ověřují zrušení neodeslaného přechodu na původním i cílovém účtu, odmítnutí jiného plánu, souběhu a nejistého odeslání. Při odmítnutí obnovy musí zůstat zachovaný původní záznam přechodu. Testy rozhraní ověřují potvrzení a zrušení dialogu na zkušebních datech.

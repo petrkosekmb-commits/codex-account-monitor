@@ -1,3 +1,7 @@
+## Account Monitor 0.3.9
+
+Tlačítko **Reset přechodu** je stále vedle **Obnovit údaje**. Když je šedé, najetím myší zjistíte důvod. Červené tlačítko po potvrzení zruší nedokončený přechod bez změny účtu, odeslání zprávy nebo čerpání resetu limitu.
+
 ## Account Monitor 0.3.8
 
 U nedokončeného přechodu použijte **Reset přechodu**. Po potvrzení zůstane přihlášený současný účet. Monitor uvolní blokaci bez odeslání zprávy, spuštění Codexu nebo čerpání resetu limitu. Vypnutá automatika zůstane vypnutá.
