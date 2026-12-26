@@ -44,13 +44,23 @@ internal static class PreflightRegression
             Retire(later with{LastTurnStartedAtMs=null})||Retire(later with{ResumeState=null})||
             Retire(later,account:"wrong")||Retire(later,connected:false)||Retire(later,planId:Guid.NewGuid().ToString())||
             !Retire(later with{LastTurnId="old"},true))throw new Exception("stalled launch evidence");
+        stalled.SourceAccountKey="source";
+        bool ResetLaunch(string account="source",string? key=null,string message="unsent")
+            => SwitchRecovery.CanResetLaunch(stalled,key??stalled.Id,account,"task","old",message);
+        if(!ResetLaunch()||!ResetLaunch("target")||ResetLaunch("other")||ResetLaunch("")||
+           ResetLaunch(key:Guid.NewGuid().ToString())||ResetLaunch(message:"other")||Retire(later,true,"source"))
+            throw new Exception("reset requires same unsent plan and current source or target");
+        stalled.AccountApplied=false;
+        if(ResetLaunch())throw new Exception("unapplied plan");
+        stalled.AccountApplied=true;
+        Console.WriteLine("PASS explicit reset on source or target only");
         foreach(var uncertain in new[]{ChatResumeState.Sending,ChatResumeState.Unconfirmed,ChatResumeState.Failed}){
             stalled.Chats[0].ResumeState=uncertain;
-            if(Retire(later)||Retire(later,true))throw new Exception("uncertain delivery cannot be retired");
+            if(ResetLaunch()||Retire(later)||Retire(later,true))throw new Exception("uncertain delivery cannot be retired");
         }
         stalled.Chats[0].ResumeState=ChatResumeState.Pending;
         stalled.Phase=SwitchPhase.Resuming;
-        if(Retire(later)||Retire(later,true))throw new Exception("resuming cannot be discarded");
+        if(ResetLaunch()||Retire(later)||Retire(later,true))throw new Exception("resuming cannot be discarded");
         Console.WriteLine("PASS retire only exact unsent launch after later work or explicit skip");
         var applying=new AccountSwitchPlan{SourceAccountKey="a",TargetAccountKey="b",Phase=SwitchPhase.Applying};
         string? Outcome(string? current,string? expected=null,bool connected=true,bool running=true)

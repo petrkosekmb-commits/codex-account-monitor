@@ -68,8 +68,17 @@ export async function verifyContinuation({view,threadId,request,apply,wait=ms=>n
 }
 
 export async function runSwitch({state,id,threadId,resume,accountOnly=false,request,apply,save,now=Date.now,wait,beforeTurnId,expectedEmail,expectedPlan,requireReceipt=false}){
-  if(state.lastSwitch)state.switchHistory=[...(state.switchHistory??[]),{...state.lastSwitch}].slice(-20);
-  state.lastSwitch={id,threadId,sourceId:state.slots?.find(s=>s.email.toLowerCase()===state.activeEmail?.toLowerCase())?.id,requestedAt:now(),status:'requested',phase:'Preparing',accountStatus:'unconfirmed',continuationStatus:'unconfirmed'};
+  const previous=state.lastSwitch;
+  // A rejected resume may not produce a single helper progress event. Keep the
+  // original checkpoint, including the source and receipt, through that gap.
+  const samePlan=resume&&expectedPlan&&previous?.planId===expectedPlan&&previous.id===id&&
+    previous.threadId===threadId&&previous.phase==='Launching'&&previous.accountApplied&&
+    (!threadId||(previous.receipt?.planId===expectedPlan&&previous.receipt.original===beforeTurnId&&!previous.receipt.turn));
+  if(previous&&!samePlan)state.switchHistory=[...(state.switchHistory??[]),{...state.lastSwitch}].slice(-20);
+  if(samePlan){
+    state.lastSwitch={...previous,status:'requested',resumedAt:now()};
+    delete state.lastSwitch.error;delete state.lastSwitch.errorCode;
+  }else state.lastSwitch={id,threadId,sourceId:state.slots?.find(s=>s.email.toLowerCase()===state.activeEmail?.toLowerCase())?.id,requestedAt:now(),status:'requested',phase:'Preparing',accountStatus:'unconfirmed',continuationStatus:'unconfirmed'};
   try{
     await save();
     const result=await request(resume?'resume':'switch',threadId);
@@ -124,6 +133,38 @@ export function finishAccountLaunch(state,view){
   delete last.confirmingLaunch;delete last.error;delete last.errorCode;
   if(state.automation?.enabled)state.automation.message='Spuštění Codexu pod cílovým účtem bylo ověřeno.';
   return true;
+}
+
+// Manual release of an idle, unsent plan. The helper owns the durable plan
+// and verifies the current source/target again under its operation lock.
+export function canResetLaunch(view){
+  const p=view?.pending,c=p?.chats?.[0];
+  return !!(view?.ready&&!view.switching&&p?.id&&p.accountApplied===true&&p.phase==='Launching'&&
+    Array.isArray(p.chats)&&(!p.chats.length||(p.chats.length===1&&c?.state==='Pending'&&
+    c.id&&c.originalTurnId&&c.continueMessageId)));
+}
+export async function resetLaunch(state,view,request,save,expectedPlan){
+  if(!canResetLaunch(view)||view.pending.id!==expectedPlan)return null;
+  const p=view.pending,c=p.chats[0],last=state.lastSwitch;
+  const target=state.slots.find(s=>s.email&&s.email.toLowerCase()===p.targetEmail?.toLowerCase());
+  if(!target)return null;
+  const result=await request('reset-launch',{expectedPlan,threadId:c?.id??null,
+    original:c?.originalTurnId??null,message:c?.continueMessageId??null});
+  if(!result?.ready||result.pending||result.receipt?.planId!==expectedPlan||
+      result.receipt.action!=='reset-launch'||typeof result.receipt.target!=='boolean')
+    throw Error('Reset přechodu není potvrzený. Obnov přehled.');
+  if(last)state.switchHistory=[...(state.switchHistory??[]),{...last}].slice(-20);
+  state.lastSwitch={planId:expectedPlan,id:target.id,requestedAt:Date.now(),phase:'Finished',status:'reset',
+    accountStatus:result.receipt.target?'confirmed':'source_confirmed',continuationStatus:c?'skipped':'not_requested'};
+  if(state.automation){
+    state.automation.waitingContinuation=null;state.automation.retry=null;
+    if(!state.automation.enabled){
+      state.automation.status='off';
+      state.automation.message='Přechod byl zrušen. Automatické přepínání zůstává vypnuté.';
+    }
+  }
+  await save();
+  return result;
 }
 
 // A newer turn supersedes a queued continuation. Never treat it as a receipt.

@@ -10,7 +10,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {EMAILS,record,sameEmail,view,availability,weeklyLimitExhausted} from './core.mjs';
 import {Rpc} from './rpc.mjs';
 import {Switcher,bridgeInstalled} from './switcher.mjs';
-import {runSwitch,reconcileIdleApply,recoverConfirmation,confirmAccountLaunch,finishAccountLaunch,unsentLaunch,newerWork,retireLaunch,finishRetiredLaunch} from './switch-flow.mjs';
+import {resetLaunch,canResetLaunch,runSwitch,reconcileIdleApply,recoverConfirmation,confirmAccountLaunch,finishAccountLaunch,unsentLaunch,newerWork,retireLaunch,finishRetiredLaunch} from './switch-flow.mjs';
 import {automaticSwitch,automaticStandby} from './automatic-switch.mjs';
 import {currentChat,continuationView,accountOnlyAllowed} from './current-chat.mjs';
 import {observeAccountHealth} from './account-health.mjs';
@@ -178,10 +178,10 @@ function publicView(){const result=view(state);
   result.available=result.available.filter(id=>!disabled(id));
   result.nextExpected=result.slots.filter(s=>s.availability.nextAt).map(s=>({id:s.id,at:s.availability.nextAt})).sort((a,b)=>a.at-b.at)[0]??null;
   result.readiness=readiness(state,{...switcherView,switching,error:switcherError},automaticAccountIds);
-  result.version='0.3.7';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
+  result.version='0.3.8';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
   result.automationHistory=publicAutomationHistory(state.automationHistory);
   result.switcher={installed:!!switcher,ready:!!switcherView?.ready,desktop:!!switcherView?.desktop,error:switcherError,switching,
-    threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.switcher.canSkip=!switching&&unsentLaunch(state,switcherView);result.switcher.newerWork=newerWork(state,switcherView);result.accountOnlyAllowed=!switching&&!switcherView?.pending&&!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
+    threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.switcher.canReset=!switching&&canResetLaunch(switcherView);result.switcher.canSkip=!switching&&unsentLaunch(state,switcherView);result.switcher.newerWork=newerWork(state,switcherView);result.accountOnlyAllowed=!switching&&!switcherView?.pending&&!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
 async function switchAccount(id,threadId,resume=false,expectedTurnId,expectedSourceEmail){
   if(disabled(id)||!switcher||!switcherView?.ready||switching||busy||login?.bridge||login?.rpc)throw Object.assign(new Error('Přepínač není připravený nebo právě probíhá jiná operace.'),{code:'not_dispatched'});
   const slot=state.slots.find(s=>s.id===id);if(!slot?.connected)throw new Error('Nejdřív jednou přihlas vybraný účet.');
@@ -268,7 +268,7 @@ const server=http.createServer(async(req,res)=>{
       state.automation={enabled:options.enabled,attempts:state.automation?.attempts??{},status:options.enabled?'waiting':'off'};
       await save();return send(200,{ok:true});
     }
-    if(req.url==='/api/skip-launch'&&req.method==='POST'){
+    if((req.url==='/api/skip-launch'||req.url==='/api/reset-launch')&&req.method==='POST'){
       let body='';for await(const chunk of req){body+=chunk;if(body.length>1024)return send(413,{error:'Příliš dlouhý požadavek.'});}
       const {expectedPlan,confirmed}=JSON.parse(body);
       if(confirmed!==true||!expectedPlan)return send(400,{error:'Potvrď dokončení bez zprávy.'});
@@ -277,7 +277,8 @@ const server=http.createServer(async(req,res)=>{
       busy=true;
       try{
         const fresh=await switcher.request('status',{},5000);
-        const result=await retireLaunch(state,fresh,(method,args)=>switcher.request(method,args,15000),save,expectedPlan);
+        const release=req.url==='/api/reset-launch'?resetLaunch:retireLaunch;
+        const result=await release(state,fresh,(method,args)=>switcher.request(method,args,15000),save,expectedPlan);
         if(!result)return send(409,{error:'Nelze potvrdit cílový účet nebo neodeslanou zprávu.'});
         switcherView=result;applySwitcherView();switcherError=null;
         return send(200,{ok:true});
@@ -417,6 +418,7 @@ const statusTimer=setInterval(async()=>{
     if(busy||switching)return;
     misses=0;
     switcherView=snapshot;if(snapshot.ready)restarts=0;
+    if(snapshot.ready&&switcherError==='Spojení s pomocníkem není ověřené.')switcherError=null;
     if(snapshot.desktopConflict)switcherError='Zkontroluj souběžné verze Codexu.';
     if(!login?.bridge&&!login?.rpc&&(['Launching','Closing','Applying'].includes(snapshot.pending?.phase)||state.lastSwitch?.settlingApply||state.lastSwitch?.confirmingLaunch||state.lastSwitch?.retiringLaunch)){
       busy=true;

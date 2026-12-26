@@ -1,3 +1,7 @@
+## Account Monitor 0.3.8
+
+Testy ověřují zrušení neodeslaného přechodu na původním i cílovém účtu, odmítnutí jiného plánu, souběhu a nejistého odeslání. Při odmítnutí obnovy musí zůstat zachovaný původní záznam přechodu. Testy rozhraní ověřují potvrzení a zrušení dialogu na zkušebních datech.
+
 ## Account Monitor 0.3.7
 
 Kontroly pokrývají režimy účtů, omezení kontrol na povolené karty, prahy připravenosti, čerstvost údajů, dostupnost pomocníka, stav přenosu a ruční potvrzení resetů. Simulace používají zkušební účty a neodesílají zprávy do skutečných konverzací.

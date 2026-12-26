@@ -158,6 +158,22 @@ internal static class Program
                     receipt=new {planId=expected,action=method,outcome};
                 }
             }
+            else if(method=="reset-launch")
+            {
+                var expected=msg.GetProperty("expectedPlan").GetString();
+                await Service.SynchronizeCurrentAsync(ct);
+                var current=await Service.CurrentAccountKeyAsync(ct);
+                lock(Vault.SyncRoot)
+                {
+                    var plan=Vault.Data.PendingSwitch;
+                    if(current!=Service.CurrentKey||!SwitchRecovery.CanResetLaunch(plan,expected,current,
+                        msg.GetProperty("threadId").GetString(),msg.GetProperty("original").GetString(),
+                        msg.GetProperty("message").GetString()))
+                        throw new SwitchPreconditionException("Účet nebo přechod se změnil. Reset nebyl proveden.");
+                    ClearPending(plan!);
+                    receipt=new {planId=expected,action=method,target=current==plan!.TargetAccountKey};
+                }
+            }
             else if(method=="confirm-launch"||method=="retire-launch"||method=="skip-launch")
             {
                 // Acknowledgement only. Never close, launch, write an account or start a turn here.
@@ -175,7 +191,7 @@ internal static class Program
                         : SwitchRecovery.CanRetireLaunch(plan,expected,current,running,connected,
                             msg.GetProperty("threadId").GetString(),msg.GetProperty("original").GetString(),
                             msg.GetProperty("message").GetString(),Sessions.Threads,method=="skip-launch");
-                    if(!valid)throw new SwitchPreconditionException("Spuštění nebo stav přechodu zatím nelze potvrdit.");
+                    if(!valid||current!=Service.CurrentKey)throw new SwitchPreconditionException("Spuštění nebo stav přechodu zatím nelze potvrdit.");
                     ClearPending(plan!);
                     receipt=new {planId=expected,accountOnly,action=method};
                 }

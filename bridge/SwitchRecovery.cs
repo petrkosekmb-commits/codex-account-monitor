@@ -1,6 +1,24 @@
 using CodexAccountDesk;
 internal static class SwitchRecovery
 {
+    // Manual abandonment only. No desktop receipt or delivery is inferred.
+    internal static bool CanResetLaunch(AccountSwitchPlan? plan,string? expectedId,string? current,
+        string? threadId,string? original,string? message)
+    {
+        if(plan==null||!plan.AccountApplied||plan.Phase!=SwitchPhase.Launching||
+           !Guid.TryParse(expectedId,out var key)||key==Guid.Empty||expectedId!=plan.Id||
+           string.IsNullOrEmpty(current)||string.IsNullOrEmpty(plan.SourceAccountKey)||
+           string.IsNullOrEmpty(plan.TargetAccountKey)||plan.SourceAccountKey==plan.TargetAccountKey||
+           (current!=plan.SourceAccountKey&&current!=plan.TargetAccountKey))return false;
+        if(plan.Chats.Count==0)return threadId==null&&original==null&&message==null;
+        if(plan.Chats.Count!=1)return false;
+        var chat=plan.Chats[0];
+        return chat.ResumeState==ChatResumeState.Pending &&
+               !string.IsNullOrEmpty(threadId)&&chat.Id==threadId&&
+               !string.IsNullOrEmpty(original)&&chat.OriginalTurnId==original&&
+               !string.IsNullOrEmpty(message)&&chat.ContinueMessageId==message;
+    }
+
     internal static bool CanFinishLaunch(AccountSwitchPlan? plan,string? expectedId,string? current,bool running,bool connected)
         => plan!=null && plan.AccountApplied && plan.Phase==SwitchPhase.Launching &&
            Guid.TryParse(expectedId,out _) && plan.Id==expectedId && plan.Chats.Count==0 &&

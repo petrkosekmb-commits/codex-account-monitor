@@ -147,6 +147,11 @@ test('isolated HTTP switch resolves the current chat from a fresh helper snapsho
           await appendFile(process.env.FAKE_CALLS,JSON.stringify({method,args})+'\\n');
           const view=JSON.parse(await readFile(process.env.FAKE_FIXTURE,'utf8'));
           if(method==='status'&&view.statusDelayMs)await new Promise(resolve=>setTimeout(resolve,view.statusDelayMs));
+          if(method==='reset-launch'){
+            if(!view.pending||view.pending.id!==args.expectedPlan)throw Error('unexpected plan');
+            view.receipt={action:method,planId:args.expectedPlan,target:false};
+            view.pending=null;return view;
+          }
           if(method==='settle-apply'){
             if(!view.pending||view.pending.id!==args.expectedPlan)throw Error('unexpected plan');
             view.receipt={action:method,planId:args.expectedPlan,outcome:args.expectedOutcome};
@@ -243,6 +248,26 @@ test('isolated HTTP switch resolves the current chat from a fresh helper snapsho
       const ops=(await calls()).slice(n).filter(c=>!['status','refresh'].includes(c.method));
       assert.deepEqual(ops.map(c=>c.method),['switch','settle-apply']);
       assert.equal(ops[1].args.expectedOutcome,'unchanged');
+    });
+    await t.test('confirmed reset only clears the same idle launch from a fresh snapshot',async()=>{
+      await restoreFixture();
+      fixture.pending={id:'old',targetEmail:emails[1],phase:'Launching',accountApplied:true,
+        chats:[{id:a,state:'Pending',originalTurnId:'original',continueMessageId:'unsent'}]};
+      await writeFile(fixturePath,JSON.stringify(fixture));await post('refresh',{});
+      await waitState(s=>s.switcher.canReset&&!s.refreshing);
+      const n=(await calls()).length,body={confirmed:true,expectedPlan:'old'};
+      assert.equal((await post('reset-launch',{...body,confirmed:false})).status,400);
+      assert.equal((await post('reset-launch',{...body,expectedPlan:'other'})).status,409);
+      fixture.pending.chats[0].state='Sending';await writeFile(fixturePath,JSON.stringify(fixture));
+      assert.equal((await post('reset-launch',body)).status,409);
+      fixture.pending.chats[0].state='Pending';await writeFile(fixturePath,JSON.stringify(fixture));
+      assert.equal((await post('reset-launch',body)).status,200);
+      fixture.pending=null;await writeFile(fixturePath,JSON.stringify(fixture));
+      assert.equal((await post('reset-launch',body)).status,409);
+      const s=await state();
+      assert.equal(s.switcher.lastSwitch.status,'reset');assert.equal(s.switcher.pending,null);
+      assert.equal(s.activeEmail,emails[0]);
+      assert.deepEqual((await calls()).slice(n).filter(c=>c.method!=='status').map(c=>c.method),['reset-launch']);
     });
   }finally{
     if(child&&child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}

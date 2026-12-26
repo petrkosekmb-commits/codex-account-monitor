@@ -301,3 +301,49 @@ test('a concurrent plan or wrong receipt cannot be claimed as successful',async(
  await assert.rejects(reconcileIdleApply(state,view,async()=>({...view,pending:null,receipt:{action:'settle-apply',planId:'other',outcome:'unchanged'}}),async()=>{}));
  assert.equal(state.lastSwitch.status,'error');
 });
+
+import {canResetLaunch,resetLaunch} from '../switch-flow.mjs';
+test('a refused resume keeps the original launch receipt across restart',async()=>{
+ const {state,view}=stalledChat();
+ const proof=structuredClone(state.lastSwitch);
+ const saved=[];
+ await runSwitch({state,id:1,threadId:'chat',resume:true,expectedPlan:'plan',beforeTurnId:'original',
+   apply:()=>{},save:async()=>saved.push(structuredClone(state.lastSwitch)),request:async method=>{
+     if(method==='status')return view;
+     assert.equal(method,'resume');throw Object.assign(Error('rejected'),{code:'SwitchPreconditionException'});
+   }});
+ for(const l of saved){
+   assert.equal(l.phase,'Launching');assert.equal(l.requestedAt,proof.requestedAt);
+   assert.deepEqual(l.receipt,proof.receipt);assert.equal(l.planId,'plan');
+ }
+ assert.equal(state.lastSwitch.status,'error');assert.equal(newerWork(state,view),true);
+});
+test('reset does not rely on stale lastSwitch or a loaded thread, never retries a turn',async()=>{
+ const {state,view}=stalledChat();
+ state.lastSwitch={status:'error',phase:'Preparing'};view.desktop=false;view.threads=[];
+ view.accounts=[{email:'source',current:true}];
+ state.automation.waitingContinuation={threadId:'chat'};state.automation.attempts=['prior'];
+ const ops=[];
+ const result=await resetLaunch(state,view,async(action,args)=>{
+   ops.push(action);
+   assert.deepEqual(args,{expectedPlan:'plan',threadId:'chat',original:'original',message:'unsent'});
+   return {...view,pending:null,receipt:{action,planId:'plan',target:false}};
+ },async()=>ops.push('save'),'plan');
+ assert.deepEqual(ops,['reset-launch','save']);assert.equal(result.pending,null);
+ assert.equal(state.lastSwitch.accountStatus,'source_confirmed');assert.equal(state.lastSwitch.status,'reset');
+ assert.equal(state.automation.enabled,false);assert.equal(state.automation.status,'off');
+ assert.deepEqual(state.automation.attempts,['prior']);assert.equal(state.automation.waitingContinuation,null);
+ assert.equal(await resetLaunch(state,result,assert.fail,assert.fail,'plan'),null);
+});
+test('reject stale, active, uncertain and mismatched reset results',async()=>{
+ const {state,view}=stalledChat(),before=structuredClone(state);
+ for(const change of [v=>v.ready=false,v=>v.switching=true,v=>v.pending.phase='Resuming',
+    v=>v.pending.accountApplied=false,v=>v.pending.chats.push({}),v=>v.pending.chats[0].originalTurnId=null,
+    ...['Sending','Unconfirmed','Failed'].map(s=>v=>v.pending.chats[0].state=s)]){
+   const v=structuredClone(view);change(v);
+   assert.equal(canResetLaunch(v),false);assert.equal(await resetLaunch(state,v,assert.fail,assert.fail,'plan'),null);
+ }
+ assert.equal(await resetLaunch(state,view,assert.fail,assert.fail,'other'),null);
+ await assert.rejects(resetLaunch(state,view,async()=>({...view,pending:null,receipt:{action:'reset-launch',planId:'other',target:true}}),assert.fail,'plan'));
+ assert.deepEqual(state,before);
+});

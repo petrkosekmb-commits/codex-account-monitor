@@ -217,7 +217,8 @@ internal sealed class AccountService
                 if(renewing)
                 {
                     var response=await InactiveUsageReader.RenewAsync(
-                        (method, parameters)=>rpc.RequestAsync(method,parameters,cancellation),OwnsRegistration,
+                        (method, parameters)=>rpc.RequestAsync(method,parameters,cancellation,
+                            method=="account/read"?TimeSpan.FromSeconds(60):null),OwnsRegistration,
                         profile.Email,()=>rpc.RefreshFailureCode).ConfigureAwait(false);
                     usage=ResetCreditMetadata.Parse(response,profile.AccountId);
                 }

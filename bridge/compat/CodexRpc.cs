@@ -43,6 +43,7 @@ internal sealed class CodexRpc : IAsyncDisposable
         start.ArgumentList.Add("-c"); start.ArgumentList.Add("analytics.enabled=false");
         if (!preserveProvider) { start.ArgumentList.Add("-c"); start.ArgumentList.Add("model_provider=\"openai\""); }
         start.Environment["CODEX_HOME"] = home;
+        if (isolatedFileCredentials) start.Environment.Remove("CODEX_CLI_PATH");
         start.Environment["RUST_LOG"] = "error";
         start.Environment.Remove("CODEX_ACCESS_TOKEN");
         start.Environment.Remove("OPENAI_API_KEY");
@@ -77,7 +78,11 @@ internal sealed class CodexRpc : IAsyncDisposable
             return await completion.Task.WaitAsync(linked.Token);
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && !_stop.IsCancellationRequested)
-        { throw new TimeoutException("Codex 응답이 지연되고 있습니다. 잠시 후 새로 고침해 주세요."); }
+        {
+            var error = new TimeoutException("Codex neodpověděl včas.");
+            if (method is "initialize" or "account/read" or "account/rateLimits/read") error.Data["operation"] = method;
+            throw error;
+        }
         finally { _pending.TryRemove(id, out _); _methods.TryRemove(id, out _); }
     }
     private async Task SendAsync(object message, CancellationToken cancellation)

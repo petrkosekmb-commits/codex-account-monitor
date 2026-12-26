@@ -13,6 +13,8 @@ internal static class SessionCredentialPolicy
     internal static string Diagnostic(Exception error)
     {
         if(error is SessionCredentialException {FailureCode:not null} failure)return failure.Code+"/"+failure.FailureCode;
+        if(error is TimeoutException && error.Data["operation"] is string op &&
+           op is "initialize" or "account/read" or "account/rateLimits/read")return "TimeoutException/"+op;
         var words=new[]{"expired","already","used","revoked","invalid","401","403","429","refresh","auth","network","timeout","token","denied","forbidden","retry","sign","certificate","tls","invalid_grant","refresh_token_reused","refresh_token_expired","access_token","expired_token","token_expired","deactivated","account_deactivated"};
         return (error is SessionCredentialException session ? session.Code : error.GetType().Name)+(error is CodexRequestException request?"/"+request.Operation:"")+":"+string.Join(",",System.Linq.Enumerable.Where(words,w=>error.Message.Contains(w,StringComparison.OrdinalIgnoreCase)));
     }

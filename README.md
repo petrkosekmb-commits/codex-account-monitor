@@ -1,3 +1,9 @@
+## Account Monitor 0.3.8
+
+U nedokončeného přechodu použijte **Reset přechodu**. Po potvrzení zůstane přihlášený současný účet. Monitor uvolní blokaci bez odeslání zprávy, spuštění Codexu nebo čerpání resetu limitu. Vypnutá automatika zůstane vypnutá.
+
+Při aktivním přepínání nebo nejasném výsledku odesílání není reset dostupný. Pomocník před zrušením znovu ověří přechod a přihlášený účet. Pokud se stav změnil, obnovte přehled.
+
 ## Account Monitor 0.3.7
 
 V přehledu otevřete Režimy účtů. Aktivní účty jsou zařazené do automatiky, pouze ruční zůstávají sledované. Vypnuté účty se nekontrolují a nelze je vybrat k přepnutí. Přihlašovací údaje zůstanou v místním trezoru. U staršího souboru automatic-accounts.json budou karty mimo allowedIds vypnuté. Nastavení verze 2 používá také manualIds. Skrytí karty je pouze volba zobrazení.

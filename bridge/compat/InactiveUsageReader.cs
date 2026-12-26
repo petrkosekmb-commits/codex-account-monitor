@@ -35,6 +35,13 @@ internal static class InactiveUsageReader
                 throw new SessionCredentialException("usage_identity_mismatch");
             return await request("account/rateLimits/read",new{}).ConfigureAwait(false);
         }
+        catch(TimeoutException)
+        {
+            // Only a definitive rejection from this isolated refresh process warrants sign-in.
+            if(refreshFailure?.Invoke() is string evidence && RefreshFailureEvidence.Code(evidence) is string code)
+                throw new SessionCredentialException(SessionCredentialPolicy.Reauthenticate,code);
+            throw;
+        }
         catch(CodexRequestException error) when(RefreshFailureEvidence.Code(error.Message)!=null)
         { throw new SessionCredentialException(SessionCredentialPolicy.Reauthenticate,RefreshFailureEvidence.Code(error.Message)); }
     }

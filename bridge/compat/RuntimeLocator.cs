@@ -26,11 +26,12 @@ internal static class RuntimeLocator
         var candidates = new List<string>();
         var overrideCli = Environment.GetEnvironmentVariable("CODEX_ACCOUNT_DESK_CLI");
         if (!string.IsNullOrWhiteSpace(overrideCli)) candidates.Add(overrideCli);
+        // Use the matching desktop CLI before PATH aliases or installations left by an update.
+        if (desktop.Length > 0) candidates.Add(Path.Combine(Path.GetDirectoryName(desktop)!, "resources", "codex.exe"));
         foreach (var entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
             if (entry.Trim(' ', '"').Length > 0) candidates.Add(Path.Combine(entry.Trim(' ', '"'), "codex.exe"));
         var installedBin = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenAI", "Codex", "bin");
         if (Directory.Exists(installedBin)) candidates.AddRange(Directory.GetDirectories(installedBin).OrderByDescending(Directory.GetLastWriteTimeUtc).Select(d => Path.Combine(d, "codex.exe")));
-        if (desktop.Length > 0) candidates.Add(Path.Combine(Path.GetDirectoryName(desktop)!, "resources", "codex.exe"));
         var cli = candidates.FirstOrDefault(File.Exists) ?? throw new FileNotFoundException("Codex가 설치되지 않았습니다. Codex 데스크톱 앱 또는 CLI를 먼저 설치해 주세요.");
         return new CodexInstallation(Path.GetFullPath(cli), desktop);
     }

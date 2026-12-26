@@ -11,6 +11,25 @@ if(args.FirstOrDefault()=="--check-desktop"){
     return;
 }
 await PreparationRegression.RunAsync();
+{
+    foreach (var evidence in new[]{"","timeout","refresh_token_expired"})
+    {
+        var timeoutError = new TimeoutException();
+        timeoutError.Data["operation"]="account/read";
+        try
+        {
+            await InactiveUsageReader.RenewAsync((method,args)=>throw timeoutError,()=>true,"fixture",()=>evidence);
+            throw new Exception("missing refresh error");
+        }
+        catch(TimeoutException ex) when(evidence!="refresh_token_expired")
+        { Check(SessionCredentialPolicy.Diagnostic(ex)=="TimeoutException/account/read","refresh timeout without a rejection stays retryable"); }
+        catch(SessionCredentialException ex) when(evidence=="refresh_token_expired")
+        { Check(ex.Code==SessionCredentialPolicy.Reauthenticate && ex.FailureCode==evidence,"explicit rejection from this refresh is retained"); }
+    }
+    var unexpected=new TimeoutException();
+    unexpected.Data["operation"]="untrusted";
+    Check(!SessionCredentialPolicy.Diagnostic(unexpected).Contains("untrusted"),"timeout details are allowlisted");
+}
 PreflightRegression.Run();
 static void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);}
 static string Auth(string account="account-one"){
