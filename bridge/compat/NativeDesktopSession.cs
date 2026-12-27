@@ -151,21 +151,21 @@ internal sealed class NativeDesktopSession : IAsyncDisposable
         var completed = last.ValueKind == JsonValueKind.Object ? JsonValue.Long(last, "completedAt") : null;
         return new(id, owner, status, waiting, goalStatus, JsonValue.String(thread, "name"), status == "notLoaded" ? "notLoaded" : "resumed", turnId, turnStatus, messageId, started, quotaError, completed == null ? null : checked(completed * 1000));
     }
-    internal async Task<JsonElement> StartTurnAsync(DesktopThreadState expected, object parameters, CancellationToken cancellation)
+    internal async Task<JsonElement> StartTurnAsync(DesktopThreadState expected, object parameters, CancellationToken cancellation, bool automatic = false)
     {
         if (expected.Owner != _owner) throw new IOException("Desktop owner changed.");
         if (expected.LastTurnId == null) throw new InvalidOperationException("There is no previous turn to continue.");
         await RefreshAsync(cancellation);
         var current = Threads.SingleOrDefault(t => t.Id == expected.Id);
         if (current == null || current.Status != "idle" || current.Waiting || current.LastTurnId != expected.LastTurnId ||
-            Threads.Any(t => t.Id != current.Id && (t.Status == "active" || t.Waiting)) || Activity.Queued != 0)
+            Threads.Any(t => t.Id != current.Id && (t.Waiting ? !automatic || string.IsNullOrEmpty(t.Id) : t.Status == "active" || t.LastTurnStatus == "inProgress")) || Activity.Queued != 0)
             throw new InvalidOperationException("Desktop state changed before continuation.");
         var envelope = JsonSerializer.SerializeToElement(parameters);
         if (JsonValue.String(envelope, "conversationId") != expected.Id) throw new InvalidDataException("Wrong continuation thread.");
         var request = envelope.GetProperty("turnStart").GetProperty("request");
         if (JsonValue.String(request, "threadId") != expected.Id || !Guid.TryParse(JsonValue.String(request, "clientUserMessageId"), out _))
             throw new InvalidDataException("Invalid continuation identity.");
-        return await RequestAsync("monitor/start-turn", new { expectedOwner = _owner, expectedTurnId = expected.LastTurnId, request }, cancellation);
+        return await RequestAsync("monitor/start-turn", new { expectedOwner = _owner, expectedTurnId = expected.LastTurnId, automatic, request }, cancellation);
     }
     private async Task<JsonElement> RequestAsync(string method, object parameters, CancellationToken cancellation)
     {

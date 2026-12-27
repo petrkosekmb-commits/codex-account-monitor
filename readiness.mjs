@@ -42,7 +42,7 @@ export function readiness(state,sw,allowed,now=Date.now()){
   if(!state.automation?.enabled)return report('off','Automatika vypnuta.');
   if(!sw?.desktop||!sw.ready||sw.error)return report('blocked','Spojení s Codexem není ověřeno. Kontrola se zopakuje.');
   if(!source||!allowed.includes(source.id)||allowed.length<2)return report('blocked','Zkontroluj aktivní účet a režimy účtů.');
-  if(sw.threads?.some(t=>t.waiting))return report('waiting','Čekám na schválení nebo odpověď v Codexu.');
+  if(sw.threads?.some(t=>t.waiting)&&sw.threads.every(t=>t.waiting||!(t.status==='active'||t.lastTurnStatus==='inProgress'||t.lastTurnErrorCode==='usageLimitExceeded'||t.goal==='usageLimited')))return report('waiting','Čekám na schválení nebo odpověď v Codexu.');
   const auth=[source,...others].find(s=>s.requiresReauthentication);
   if(auth&&(!ready.length||auth===source))return report('auth','Účet '+auth.id+' vyžaduje nové přihlášení.');
   if(source.error||!source.connected||['unknown','stale'].includes(availability(source,now).status))

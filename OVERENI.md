@@ -1,3 +1,7 @@
+## Account Monitor 0.4.0
+
+Simulace v obou směrech pokrývají čekající vedlejší chat, přerušenou i běžící úlohu, kontrolu nového tahu, obnovení po výpadku, odmítnutí souběhu a zabránění duplicitní zprávě. Skutečné přepnutí ověřte samostatně podle historie a potvrzení stejného chatu.
+
 ## Account Monitor 0.3.9
 
 Kontrola v prohlížeči ověřuje trvalou viditelnost a umístění resetu, zablokování při přepínání a nejistém odeslání, zrušení dialogu a oba typy potvrzeného zrušení na zkušebních datech.

@@ -1,3 +1,7 @@
+## Account Monitor 0.4.0
+
+Při automatickém přepínání se chat čekající na schválení nebo odpověď nevybírá. Jiná jednoznačně určená rozpracovaná úloha může pokračovat. Další skutečně běžící úloha přepnutí zastaví. Ruční přepínání zůstává opatrnější. Monitor za uživatele nic neschvaluje. Po restartu Codexu může být nutné znovu otevřít původní čekající požadavek.
+
 ## Account Monitor 0.3.9
 
 Tlačítko **Reset přechodu** je stále vedle **Obnovit údaje**. Když je šedé, najetím myší zjistíte důvod. Červené tlačítko po potvrzení zruší nedokončený přechod bez změny účtu, odeslání zprávy nebo čerpání resetu limitu.

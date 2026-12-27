@@ -5,6 +5,14 @@ internal sealed class SwitchPreconditionException(string message):Exception(mess
 // These checks run before any checkpoint, desktop close or account write.
 internal static class SwitchPreflight
 {
+    // A waiting sibling is never selected or sent a response. Re-evaluate the
+    // live snapshot at capture, immediately before closing and before sending.
+    internal static bool Conflicts(DesktopThreadState t,string? selected,bool automatic)
+    {
+        if(t.Waiting)return !automatic||string.IsNullOrEmpty(selected)||string.IsNullOrEmpty(t.Id)||t.Id==selected;
+        return t.Id!=selected&&(t.Status=="active"||t.LastTurnStatus=="inProgress");
+    }
+
     internal static void ValidateIdle(SessionActivity activity, DesktopThreadState[] threads)
     {
         if(!activity.Available||activity.Queued!=0||activity.PausedQueued!=0||activity.Goals!=0||activity.PausedGoals!=0||activity.QueueProblem!=null||threads.Any(t=>t.Status!="idle"||t.Waiting||t.Goal!=null||t.LastTurnStatus is not (null or "completed")))

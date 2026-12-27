@@ -64,7 +64,16 @@ internal static class RelayTests
             Check(hello.GetProperty("result").GetProperty("protocol").GetInt32() == 1 && hello.GetProperty("result").GetProperty("ready").GetBoolean(), "private pipe ready after successful initialize without extra notification");
             var list = await Request("list", "thread/loaded/list", new { });
             Check(list.GetProperty("id").GetString() == "list" && list.GetProperty("result").GetProperty("data")[0].GetString() == ThreadId, "monitor response routes only to requesting pipe");
-            var startRequest = new { expectedOwner = hello.GetProperty("result").GetProperty("owner").GetString(), expectedTurnId = "old-turn", request = parameters };
+            foreach(var flag in new[]{"waitingOnApproval","waitingOnUserInput"}){
+                var sibling=JsonSerializer.SerializeToElement(new{id=EphemeralId,status=new{type="active",activeFlags=new[]{flag}}});
+                Check(RelayProtocol.CanStayOpen(sibling,EphemeralId,ThreadId,true)&&
+                    !RelayProtocol.CanStayOpen(sibling,EphemeralId,EphemeralId,true)&&
+                    !RelayProtocol.CanStayOpen(sibling,EphemeralId,ThreadId,false),"only unrelated wait may coexist "+flag);
+            }
+            var strict = new { expectedOwner = hello.GetProperty("result").GetProperty("owner").GetString(), expectedTurnId = "old-turn", request = parameters };
+            var blocked = await Request("strict","monitor/start-turn",strict);
+            Check(blocked.TryGetProperty("error",out _),"manual start still blocked by waiting sibling");
+            var startRequest = new { automatic=true, expectedOwner = hello.GetProperty("result").GetProperty("owner").GetString(), expectedTurnId = "old-turn", request = parameters };
             var started = await Request("start", "monitor/start-turn", startRequest);
             Check(started.TryGetProperty("result", out var receipt) && receipt.GetProperty("turn").GetProperty("id").GetString() == "new-turn", "exact idle chat receives one continuation");
             var notification = JsonDocument.Parse((await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)))!);
@@ -123,7 +132,7 @@ internal static class RelayTests
             object result = method switch
             {
                 "thread/loaded/list" => new { data = new[] { ThreadId, EphemeralId }, nextCursor = (string?)null },
-                "thread/read" => new { thread = new { id = request.GetProperty("params").GetProperty("threadId").GetString(), ephemeral = request.GetProperty("params").GetProperty("threadId").GetString() == EphemeralId, parentThreadId = (string?)null, attachedToThreadId = (string?)null, status = new { type = "idle" }, canAcceptDirectInput = true } },
+                "thread/read" => new { thread = new { id = request.GetProperty("params").GetProperty("threadId").GetString(), ephemeral = request.GetProperty("params").GetProperty("threadId").GetString() == EphemeralId, parentThreadId = (string?)null, attachedToThreadId = (string?)null, status = request.GetProperty("params").GetProperty("threadId").GetString()==EphemeralId ? new { type="active",activeFlags=new[]{"waitingOnApproval"} } : new { type="idle",activeFlags=Array.Empty<string>() }, canAcceptDirectInput = true } },
                 "thread/queue/list" => new { data = Array.Empty<object>(), nextCursor = (string?)null },
                 "thread/turns/list" => new { data = new[] { new { id = "old-turn" } } },
                 "turn/start" => new { turn = new { id = "new-turn", status = "inProgress" } },

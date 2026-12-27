@@ -254,7 +254,9 @@ internal static class Program
                 if(accountOnly&&threadId!=null)throw new SwitchPreconditionException("Samostatné přepnutí nesmí obsahovat pokračování.");
                 await Service.CheckCredentialBackendAsync(target,ct);
                 Sessions.RestartDiscovery();await Sessions.WaitForDiscoveryAsync(ct);
-                if(Sessions.Threads.Any(t=>t.Waiting))throw new PendingApprovalException();
+                var automatic=method=="switch"&&!accountOnly&&!string.IsNullOrEmpty(threadId)&&
+                    msg.TryGetProperty("expectedSourceEmail",out var boundSource)&&boundSource.ValueKind==JsonValueKind.String;
+                if(Sessions.Threads.Any(t=>t.Waiting&&SwitchPreflight.Conflicts(t,threadId,automatic)))throw new PendingApprovalException();
                 await Service.RefreshAccountAsync(target.Key,ct);
                 var checkedTarget=Service.Accounts.Single(a=>a.Key==target.Key);
                 var verifyOnly=method=="resume" && Vault.Data.PendingSwitch?.AccountApplied==true &&
@@ -270,7 +272,7 @@ internal static class Program
                 SwitchPreflight.ValidateSource(source,current);
                 SwitchPreflight.Validate(current,target.Key,method=="resume",Vault.Data.PendingSwitch);
                 await using var backend=new PreservingBackend(Service,Sessions,target.Key,threadId,accountOnly,
-                    msg.TryGetProperty("beforeTurnId",out var expectedTurn)?expectedTurn.GetString():null);
+                    msg.TryGetProperty("beforeTurnId",out var expectedTurn)?expectedTurn.GetString():null,automatic);
                 var coordinator=new AccountSwitchCoordinator(backend,
                     plan=>{lock(Vault.SyncRoot){Vault.Data.PendingSwitch=plan;Vault.Save();}},
                     plan=>Send(new{notification="switchProgress",phase=plan.Phase.ToString(),accountApplied=plan.AccountApplied,planId=plan.Id,original=plan.Chats.FirstOrDefault()?.OriginalTurnId,message=plan.Chats.FirstOrDefault()?.ContinueMessageId,turn=backend.ReceiptTurn}),
@@ -334,12 +336,12 @@ internal static class Program
 internal sealed class PreservingBackend:IAccountSwitchBackend
 {
     private readonly AccountService Service;private readonly DesktopSessionMonitor Sessions;private readonly DesktopSwitchBackend Backend;
-    private readonly bool AccountOnly;
+    private readonly bool AccountOnly,Automatic;
     public string? ReceiptTurn {get;private set;}
     private readonly string? ExpectedTurn;
     private readonly string? Selected;private readonly string Target;private CodexRpc? Metadata;
-    public PreservingBackend(AccountService service,DesktopSessionMonitor sessions,string target,string? selected,bool accountOnly=false,string? expectedTurn=null)
-    {ExpectedTurn=expectedTurn;AccountOnly=accountOnly;Service=service;Sessions=sessions;Selected=selected;Target=target;Backend=new(service,sessions,target);}
+    public PreservingBackend(AccountService service,DesktopSessionMonitor sessions,string target,string? selected,bool accountOnly=false,string? expectedTurn=null,bool automatic=false)
+    {Automatic=automatic;ExpectedTurn=expectedTurn;AccountOnly=accountOnly;Service=service;Sessions=sessions;Selected=selected;Target=target;Backend=new(service,sessions,target);}
     public Task<string?> CurrentAccountAsync(CancellationToken c)=>Backend.CurrentAccountAsync(c);
     public async Task<SwitchChat[]> CaptureAsync(CancellationToken c)
     {
@@ -349,8 +351,7 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
         var discovered=Sessions.Threads;
         if(AccountOnly){ValidateAccountOnly();return Array.Empty<SwitchChat>();}
         if(Selected==null)throw new InvalidOperationException("Rozpracovaný chat není ověřený.");
-        if(discovered.Any(t=>t.Waiting))throw new InvalidOperationException("Chat čeká na schválení nebo odpověď.");
-        if(discovered.Any(t=>t.Id!=Selected&&(t.Status=="active"||t.LastTurnStatus=="inProgress")))throw new InvalidOperationException("Současně běží jiný chat; přepnutí počká.");
+        if(discovered.Any(t=>SwitchPreflight.Conflicts(t,Selected,Automatic)))throw new SwitchPreconditionException("Vybraný chat čeká na odpověď nebo běží další úloha.");
         var candidates=discovered.Where(t=>t.Id==Selected).ToArray();
         if(candidates.Any(t=>t.Status!="active"&&t.LastTurnStatus=="completed"&&t.Goal is not ("active" or "usageLimited")))throw new InvalidOperationException("Chat už byl dokončen; automatické pokračování není potřeba.");
         if(candidates.Length!=1 || string.IsNullOrEmpty(candidates[0].LastTurnId) || candidates[0].LastTurnId!=ExpectedTurn)
@@ -375,7 +376,7 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
         if(!AccountOnly){
             var latest=Sessions.Threads;
             if(string.IsNullOrEmpty(ExpectedTurn)||!latest.Any(t=>t.Id==Selected&&t.LastTurnId==ExpectedTurn&&t.LastTurnStatus!="completed")||
-                latest.Any(t=>t.Waiting||t.Id!=Selected&&(t.Status=="active"||t.LastTurnStatus=="inProgress")))
+                latest.Any(t=>SwitchPreflight.Conflicts(t,Selected,Automatic)))
                 throw new SwitchPreconditionException("Před zavřením se úloha změnila. Ověř její stav.");
         }
         SwitchPreflight.RequireCapacity(Service.Accounts.Single(a=>a.Key==Target).Usage,DateTimeOffset.UtcNow);
@@ -438,11 +439,13 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
             return ContinuationReceipt.Evidence(chat,thread) ?? ChatResumeState.Unconfirmed;
         if(SwitchContinuation.Decide(chat,thread) is ChatResumeState settled)return settled;
         if(await CurrentAccountAsync(c)!=Target)throw new InvalidOperationException("Aktivní účet se změnil.");
-          if(Sessions.Threads.Any(t=>t.Id!=chat.Id&&(t.Status=="active"||t.LastTurnStatus=="inProgress")))
+          var latest=Sessions.Threads;
+          if(latest.Any(t=>SwitchPreflight.Conflicts(t,chat.Id,Automatic))||
+             !latest.Any(t=>t.Id==chat.Id&&t.LastTurnId==chat.OriginalTurnId&&t.Status=="idle"&&!t.Waiting))
               throw new InvalidOperationException("Pokračování čeká, protože je rozpracovaný další chat.");
           sending();
         return await ContinuationReceipt.SendOnceAsync(chat,
-            ()=>Sessions.SendToOwnerAsync(thread,"thread-follower-start-turn",SwitchContinuation.StartParameters(chat),2,c),
+            ()=>Sessions.SendToOwnerAsync(thread,"thread-follower-start-turn",SwitchContinuation.StartParameters(chat),2,c,Automatic),
             ()=>Sessions.Threads.FirstOrDefault(t=>t.Id==chat.Id),
             async()=>await CurrentAccountAsync(c)==Target,()=>Task.Delay(1000,c),error=>{
                 // Keep the first transport failure across later manual retries.

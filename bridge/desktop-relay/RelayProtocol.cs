@@ -51,5 +51,14 @@ internal static class RelayProtocol
     }
     public static bool IsRoot(JsonElement thread) => IsNull(thread, "parentThreadId") && IsNull(thread, "attachedToThreadId");
     private static bool IsNull(JsonElement value, string name) => value.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.Null;
+    public static bool CanStayOpen(JsonElement thread,string id,string selected,bool automatic)
+    {
+        if(!thread.TryGetProperty("id",out var actual)||actual.GetString()!=id)return false;
+        if(!thread.TryGetProperty("status",out var status)||status.ValueKind!=JsonValueKind.Object)return false;
+        bool waiting=status.TryGetProperty("activeFlags",out var flags)&&flags.ValueKind==JsonValueKind.Array&&
+            flags.EnumerateArray().Any(f=>f.GetString() is "waitingOnApproval" or "waitingOnUserInput");
+        if(IsIdle(thread))return !waiting;
+        return automatic && id!=selected && waiting && status.GetProperty("type").GetString()=="active";
+    }
     public static bool IsIdle(JsonElement thread) => thread.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.Object && status.TryGetProperty("type", out var type) && type.GetString() == "idle";
 }

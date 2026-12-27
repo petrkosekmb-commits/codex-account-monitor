@@ -62,12 +62,12 @@ internal sealed class DesktopSessionMonitor : IAsyncDisposable
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { throw new TimeoutException("Codex에서 채팅을 다시 열지 못했습니다."); }
     }
-    public async Task<JsonElement> SendToOwnerAsync(DesktopThreadState thread, string method, object parameters, int version, CancellationToken cancellation)
+    public async Task<JsonElement> SendToOwnerAsync(DesktopThreadState thread, string method, object parameters, int version, CancellationToken cancellation, bool automatic = false)
     {
         if (Volatile.Read(ref _native) is { } native)
         {
             if (method != "thread-follower-start-turn" || version != 2) throw new InvalidDataException("Unsupported native desktop operation.");
-            return await native.StartTurnAsync(thread, parameters, cancellation);
+            return await native.StartTurnAsync(thread, parameters, cancellation, automatic);
         }
         var pipe = Volatile.Read(ref _pipe) ?? throw new IOException("Codex 연결 끊김");
         var response = await RequestAsync(pipe, method, parameters, version, cancellation, thread.Owner, TimeSpan.FromSeconds(25));

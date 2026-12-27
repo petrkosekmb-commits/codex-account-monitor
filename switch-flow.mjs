@@ -16,7 +16,7 @@ export function recoverConfirmation(state,view,now=Date.now()){
   const target=state.slots.find(s=>s.id===last.id);
   if(!target||!view.accounts?.some(a=>a.current&&a.email?.toLowerCase()===target.email.toLowerCase()))return false;
   const t=view.threads?.find(t=>t.id===last.threadId);
-  if(!receiptMatches(t,proof)||view.threads.some(x=>x.waiting||x!==t&&(x.status==='active'||x.lastTurnStatus==='inProgress')))return false;
+  if(!receiptMatches(t,proof)||view.threads.some(x=>x.waiting?(!last.automatic||!x.id||x.id===last.threadId):x!==t&&(x.status==='active'||x.lastTurnStatus==='inProgress')))return false;
   const done=t.status==='idle'&&t.lastTurnStatus==='completed';
   const running=t.status==='active'&&t.lastTurnStatus==='inProgress'&&now-last.requestedAt>=90000;
   if(!done&&!running)return false;
@@ -25,12 +25,12 @@ export function recoverConfirmation(state,view,now=Date.now()){
   return true;
 }
 // Only status reads may be retried. One shared budget bounds snapshot gaps.
-export async function verifyContinuation({view,threadId,request,apply,wait=ms=>new Promise(r=>setTimeout(r,ms)),samples=18,beforeTurnId,expectedEmail,receipt}){
+export async function verifyContinuation({view,threadId,automatic=false,request,apply,wait=ms=>new Promise(r=>setTimeout(r,ms)),samples=18,beforeTurnId,expectedEmail,receipt}){
   let gapBudget=30;
   const inspect=()=>{
     assertAccount(view,expectedEmail);
-    if(view.threads?.some(t=>t.waiting))throw failure('approval_pending','Účet se změnil, ale Codex čeká na schválení nebo odpověď. Dokonči požadavek v chatu.');
-    if(view.threads?.some(t=>(t.status==='active'||t.lastTurnStatus==='inProgress')&&t.id!==threadId))
+    if(view.threads?.some(t=>t.waiting&&(!automatic||!t.id||t.id===threadId)))throw failure('approval_pending','Účet se změnil, ale Codex čeká na schválení nebo odpověď. Dokonči požadavek v chatu.');
+    if(view.threads?.some(t=>!t.waiting&&(t.status==='active'||t.lastTurnStatus==='inProgress')&&t.id!==threadId))
       throw failure('multiple_active_chats','Po přepnutí je současně rozpracovaný další chat. Pokračování nebylo potvrzené.');
     return view.threads?.find(t=>t.id===threadId);
   };
@@ -67,7 +67,7 @@ export async function verifyContinuation({view,threadId,request,apply,wait=ms=>n
   }
 }
 
-export async function runSwitch({state,id,threadId,resume,accountOnly=false,request,apply,save,now=Date.now,wait,beforeTurnId,expectedEmail,expectedPlan,requireReceipt=false}){
+export async function runSwitch({state,id,threadId,resume,automatic=false,accountOnly=false,request,apply,save,now=Date.now,wait,beforeTurnId,expectedEmail,expectedPlan,requireReceipt=false}){
   const previous=state.lastSwitch;
   // A rejected resume may not produce a single helper progress event. Keep the
   // original checkpoint, including the source and receipt, through that gap.
@@ -78,7 +78,7 @@ export async function runSwitch({state,id,threadId,resume,accountOnly=false,requ
   if(samePlan){
     state.lastSwitch={...previous,status:'requested',resumedAt:now()};
     delete state.lastSwitch.error;delete state.lastSwitch.errorCode;
-  }else state.lastSwitch={id,threadId,sourceId:state.slots?.find(s=>s.email.toLowerCase()===state.activeEmail?.toLowerCase())?.id,requestedAt:now(),status:'requested',phase:'Preparing',accountStatus:'unconfirmed',continuationStatus:'unconfirmed'};
+  }else state.lastSwitch={id,threadId,automatic,sourceId:state.slots?.find(s=>s.email.toLowerCase()===state.activeEmail?.toLowerCase())?.id,requestedAt:now(),status:'requested',phase:'Preparing',accountStatus:'unconfirmed',continuationStatus:'unconfirmed'};
   try{
     await save();
     const result=await request(resume?'resume':'switch',threadId);
@@ -93,7 +93,7 @@ export async function runSwitch({state,id,threadId,resume,accountOnly=false,requ
         (expectedPlan&&expectedPlan!==receipt.planId)||result.pending))
       throw failure('receipt_missing','Chybí potvrzení původního přechodu. Ověř stav chatu.');
     state.lastSwitch={...state.lastSwitch,receipt,phase:'VerifyingContinuation',accountStatus:expectedEmail?'confirmed':'unconfirmed'};await save();
-    const confirmation=await verifyContinuation({view:result,threadId,request,apply,wait,beforeTurnId,expectedEmail,receipt});
+    const confirmation=await verifyContinuation({view:result,threadId,automatic,request,apply,wait,beforeTurnId,expectedEmail,receipt});
     state.lastSwitch={...state.lastSwitch,status:'complete',phase:'Finished',continuationStatus:confirmation.status,confirmedTurnId:confirmation.turnId};
     return {ok:true};
   }catch(error){

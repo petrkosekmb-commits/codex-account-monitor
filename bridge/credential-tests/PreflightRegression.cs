@@ -35,6 +35,11 @@ internal static class PreflightRegression
         Console.WriteLine("PASS launch confirmation requires exact applied account-only plan and live desktop");
         var stalled=new AccountSwitchPlan{TargetAccountKey="target",AccountApplied=true,Phase=SwitchPhase.Launching,
             RequestedAt=now,Chats={new SwitchChat{Id="task",OriginalTurnId="old",ContinueMessageId="unsent",ResumeState=ChatResumeState.Pending}}};
+        var waiter=new DesktopThreadState("other","owner","active",true,null,null,"resumed","old","inProgress",null);
+        if(SwitchPreflight.Conflicts(waiter,"task",true)||!SwitchPreflight.Conflicts(waiter,"other",true)||
+           !SwitchPreflight.Conflicts(waiter,"task",false)||!SwitchPreflight.Conflicts(waiter with{Waiting=false},"task",true))
+            throw new Exception("waiting sibling isolation");
+        Console.WriteLine("PASS only an automatic switch may isolate a waiting sibling");
         var later=new DesktopThreadState("task","owner","active",false,null,null,"resumed","new","inProgress","manual",now.ToUnixTimeMilliseconds()+1000);
         bool Retire(DesktopThreadState t,bool skip=false,string account="target",bool connected=true,string? planId=null)
             => SwitchRecovery.CanRetireLaunch(stalled,planId??stalled.Id,account,true,connected,"task","old","unsent",new[]{t},skip);

@@ -272,3 +272,52 @@ test('low capacity lists only allowed backups, never a hidden automatic fallback
  assert.deepEqual(automaticStandby(state,[1,2],now),{sourceId:1,readyIds:[]});
  assert.equal(automaticStandby(state,[2,3],now),null);
 });
+
+import {runSwitch,recoverConfirmation} from '../switch-flow.mjs';
+function otherWaiter(){
+ return {id:'waiting',waiting:true,status:'active',lastTurnStatus:'inProgress',lastTurnId:'approval',lastTurnStartedAtMs:now+1};
+}
+for(const source of [1,2])for(const running of [true,false]){
+ test('automatic handoff ignores only a waiting sibling, source '+source+' running '+running,async()=>{
+  const x=setup(),target=3-source,w=otherWaiter(),chat=x.switcher.threads[0];
+  const from=x.state.slots[source-1],to=x.state.slots[target-1];
+  x.state.activeEmail=from.email;from.snapshot.limits.windows[0].used=100;to.snapshot.limits.windows[0].used=5;
+  if(running)Object.assign(chat,{status:'active',lastTurnStatus:'inProgress',lastTurnErrorCode:null});
+  x.switcher.threads.unshift(w);x.options.allowedIds=[1,2];
+  const calls=[];
+  x.options.switchAccount=async(id,threadId,resume,beforeTurnId,expectedSourceEmail)=>{
+    assert.deepEqual([id,threadId,resume,beforeTurnId,expectedSourceEmail],[target,'chat',false,'sample',from.email]);
+    const receipt={planId:'p',original:'sample',message:'msg',turn:'continued'};
+    const view={desktop:true,ready:true,accounts:[{email:to.email,current:true}],threads:[w,
+      {id:threadId,status:'idle',lastTurnStatus:'completed',lastTurnId:'continued',lastMessageId:'msg'}],receipt};
+    const result=await runSwitch({state:x.state,id,threadId,resume,automatic:true,beforeTurnId,expectedEmail:to.email,requireReceipt:true,
+      now:()=>now,save:async()=>{},apply:()=>{},wait:async()=>{},request:async(method,selected)=>{
+        if(method!=='status')calls.push([method,selected]);return view;
+      }});
+    assert.equal(result.ok,true);assert.equal(x.state.lastSwitch.confirmedTurnId,'continued');
+    assert.equal(x.state.lastSwitch.continuationStatus,'completed');
+    const copy=structuredClone(x.state);copy.lastSwitch.status='error';
+    assert.ok(recoverConfirmation(copy,view,now+5000));
+    return result;
+  };
+  assert.ok(await automaticSwitch(x.options));await automaticSwitch(x.options);
+  assert.deepEqual(calls,[['switch','chat']]);assert.deepEqual(w,otherWaiter());
+ });
+}
+test('a queued task waiting for input cannot redirect to a different task',async()=>{
+ const x=waitingSetup();await automaticSwitch(x.options);
+ x.switcher.threads[0].waiting=true;
+ x.switcher.threads.push({...otherWaiter(),waiting:false});x.state.slots[2].snapshot.limits.windows[0].used=5;
+ await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);
+});
+test('a waiting sibling that starts working before dispatch blocks closing',async()=>{
+ const x=setup(),w=otherWaiter();x.switcher.threads.push(w);
+ x.options.save=async()=>{w.waiting=false;};
+ await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);assert.equal(Object.keys(x.state.automation.attempts).length,0);
+});
+test('automatic continuation never answers its own approval',async()=>{
+ const x=setup(),w=otherWaiter();
+ const result=await runSwitch({state:x.state,id:2,threadId:w.id,automatic:true,apply:()=>{},save:async()=>{},
+   request:async()=>({threads:[w]})});
+ assert.equal(result.ok,false);assert.equal(result.code,'approval_pending');
+});

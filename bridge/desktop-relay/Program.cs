@@ -157,7 +157,7 @@ internal sealed class Relay(Process native, string home) : IDisposable
         if (!response.TryGetProperty("result", out var result)) throw new InvalidDataException("Server nemohl ověřit stav chatu.");
         return result;
     }
-    private async Task PreflightAsync(string threadId, string? expectedTurnId, CancellationToken cancellation)
+    private async Task PreflightAsync(string threadId, string? expectedTurnId, bool automatic, CancellationToken cancellation)
     {
         var found = false;
         string? cursor = null;
@@ -171,7 +171,7 @@ internal sealed class Relay(Process native, string home) : IDisposable
                 var read = await ResultAsync("thread/read", new { threadId = value, includeTurns = false }, cancellation);
                 var thread = read.GetProperty("thread");
                 if (!RelayProtocol.IsRoot(thread)) continue;
-                if (!RelayProtocol.IsIdle(thread)) throw new InvalidDataException("Jiný chat běží nebo čeká na zásah.");
+                if (!RelayProtocol.CanStayOpen(thread,value,threadId,automatic)) throw new InvalidDataException("Jiný chat běží nebo čeká na zásah.");
                 if (thread.TryGetProperty("ephemeral", out var ephemeral) && ephemeral.ValueKind == JsonValueKind.True)
                 {
                     if (value == threadId) throw new InvalidDataException("Dočasný chat nelze převést mezi účty.");
@@ -242,6 +242,7 @@ internal sealed class Relay(Process native, string home) : IDisposable
                         if (method == "monitor/start-turn")
                         {
                             if (parameters.GetProperty("expectedOwner").GetString() != owner) throw new InvalidDataException("Vlastník chatu se změnil.");
+                            var automatic = parameters.TryGetProperty("automatic",out var mode) && mode.ValueKind==JsonValueKind.True;
                             var expectedTurnId = parameters.GetProperty("expectedTurnId").GetString();
                             parameters = parameters.GetProperty("request").Clone();
                             RelayProtocol.Validate("turn/start", parameters);
@@ -251,7 +252,7 @@ internal sealed class Relay(Process native, string home) : IDisposable
                             {
                                 var threadId = parameters.GetProperty("threadId").GetString()!;
                                 var messageId = parameters.GetProperty("clientUserMessageId").GetString()!;
-                                await PreflightAsync(threadId, expectedTurnId, stop.Token);
+                                await PreflightAsync(threadId, expectedTurnId, automatic, stop.Token);
                                 if (!sentMessages.TryAdd(threadId + ":" + messageId, 0)) throw new InvalidDataException("Toto pokračování již bylo odesláno; ověřte jeho výsledek.");
                                 response = await RequestAsync("turn/start", parameters, stop.Token, () => { locked = false; dispatch.Release(); });
                             }

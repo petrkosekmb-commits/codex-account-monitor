@@ -18,7 +18,11 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
   if(!auto.enabled){setWaiting(null);return pause('Automatické přepínání je vypnuté.');}
   if(switcher?.pending)return pause('Přepínání blokuje nedokončený přechod ve fázi '+switcher.pending.phase+'. Ověř jeho stav v přehledu a obnov jej nebo zruš, pokud ještě nezměnil účet.');
   if(!switcher?.ready||!switcher.desktop||switcher.switching)return pause('Čekám na ověřené spojení s aplikací Codex.');
-  if(switcher.threads?.some(t=>t.waiting))return pause('Nejdřív dokonči čekající schválení nebo odpověď v Codexu.');
+  // Keep observing all turn IDs, even while another conversation needs input.
+  // Never send to a waiter, or replace a queued turn with a different chat.
+  const work=(switcher.threads??[]).filter(t=>!t.waiting);
+  const waitingReason='Nejdřív dokonči čekající schválení nebo odpověď v Codexu.';
+  if(!work.length&&switcher.threads?.length)return pause(waitingReason);
   // Track the failure transition, not the start of a potentially long-running turn.
   const source=state.slots.find(s=>sameEmail(s.email,state.activeEmail));
   if(allowedIds.length<2||(source&&!allowedIds.includes(source.id))){
@@ -51,10 +55,10 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
   for(const [id,turn] of Object.entries(auto.observedTurns)){
     if(!Number.isFinite(turn.quotaFailedAt))continue;
     const recovered=sourceStatus==='available'&&!source.error&&source.snapshot.checkedAt>turn.quotaFailedAt;
-    const superseded=(switcher.threads??[]).some(t=>t.id!==id&&t.lastTurnStartedAtMs>turn.quotaFailedAt);
+    const superseded=work.some(t=>t.id!==id&&t.lastTurnStartedAtMs>turn.quotaFailedAt);
     if(recovered||superseded){turn.quotaFailedAt=null;changed=true;}
   }
-  const resolved=currentChat(switcher.threads,auto.observedTurns);
+  const resolved=currentChat(work,auto.observedTurns);
   const witnessed=resolved.thread&&auto.observedTurns[resolved.thread.id];
   const directFailure=resolved.thread?.lastTurnStatus==='failed'&&resolved.thread.lastTurnErrorCode==='usageLimitExceeded'&&
     witnessed?.sourceId===source.id&&Number.isFinite(witnessed.quotaFailedAt)&&
@@ -71,7 +75,8 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
   auto.attempts??={};
   const queued=auto.waitingContinuation;
   const queuedThread=(switcher.threads||[]).find(t=>t.id===queued?.threadId);
-  const newerWork=queued&&(switcher.threads||[]).some(t=>t.id!==queued.threadId&&t.lastTurnId&&
+  if(queuedThread?.waiting)return pause(waitingReason);
+  const newerWork=queued&&work.some(t=>t.id!==queued.threadId&&t.lastTurnId&&
     (t.lastTurnStartedAtMs>queued.queuedAt||(queued.observedTurnIds&&queued.observedTurnIds[t.id]!==t.lastTurnId)));
   if(queued&&(newerWork||queued.window!==window||now-queued.queuedAt>24*60*60*1000||
     (queuedThread?.lastTurnId&&(queuedThread.lastTurnId!==queued.turnId||queuedThread.lastTurnStatus==='completed')))){
@@ -82,8 +87,9 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
   // permission to resume another chat; manual work/account changes invalidate it.
   if(auto.waitingContinuation&&!queuedThread?.lastTurnId)return pause('Čekající chat se nyní ověřuje. Pokračování zůstává uložené.');
   const selected=auto.waitingContinuation?queuedThread:resolved.thread;
-  if((switcher.threads||[]).some(t=>(t.status==='active'||t.lastTurnStatus==='inProgress')&&t.id!==selected?.id))return pause('Více chatů je rozpracovaných. Přepnutí by přerušilo další práci; nejdřív ji dokonči.');
+  if(work.some(t=>(t.status==='active'||t.lastTurnStatus==='inProgress')&&t.id!==selected?.id))return pause('Více chatů je rozpracovaných. Přepnutí by přerušilo další práci; nejdřív ji dokonči.');
   if(!selected)return pause(resolved.reason);
+  if(!selected.id||switcher.threads.some(t=>t.waiting&&(!t.id||t.id===selected.id)))return pause(waitingReason);
   const turnIdentity=selected.lastTurnId;
   if(!turnIdentity)return pause('Čekám na ověření konkrétní rozpracované úlohy.');
   // A stale or deliberately stopped conversation is not permission to send a message.
@@ -121,7 +127,9 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
   await save();
   // Disabling or replacing automation during persistence must cancel the
   // unsent operation. Its reserved attempt is safe to release before dispatch.
-  if(state.automation!==auto||!auto.enabled||!sameEmail(state.activeEmail,source.email)||
+  if(!switcher.threads.some(t=>t.id===selected.id&&!t.waiting&&t.lastTurnId===turnIdentity)||
+     switcher.threads.some(t=>!t.waiting&&t.id!==selected.id&&(t.status==='active'||t.lastTurnStatus==='inProgress'))||
+     state.automation!==auto||!auto.enabled||!sameEmail(state.activeEmail,source.email)||
      !allowedIds.includes(source.id)||!eligibleTargets(state,source,allowedIds,now).includes(target)){
     if(auto.attempts[attemptKey]===attempt)delete auto.attempts[attemptKey];
     if(state.automation?.attempts?.[attemptKey]===attempt)delete state.automation.attempts[attemptKey];
