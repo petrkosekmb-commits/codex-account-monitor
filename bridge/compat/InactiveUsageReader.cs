@@ -20,7 +20,9 @@ internal static class InactiveUsageReader
             {
                 // account=null and usage token_revoked alone cannot establish
                 // rejection of the refresh grant. Consult fixed stderr evidence.
-                try { await request("account/rateLimits/read",new{}).ConfigureAwait(false); }
+                JsonElement? probe=null;
+                if(!ownsRefresh())throw new SessionCredentialException(SessionCredentialPolicy.RefreshPending);
+                try { probe=await request("account/rateLimits/read",new{}).ConfigureAwait(false); }
                 catch(CodexRequestException error)
                 {
                     var explicitCode=RefreshFailureEvidence.Code(error.Message);
@@ -29,10 +31,26 @@ internal static class InactiveUsageReader
                 for(var i=0;refreshFailure!=null&&refreshFailure()==null&&i<4;i++)await Task.Delay(25).ConfigureAwait(false);
                 var code=refreshFailure?.Invoke();
                 if(code!=null&&RefreshFailureEvidence.Code(code)!=null)throw new SessionCredentialException(SessionCredentialPolicy.Reauthenticate,code);
-                throw new SessionCredentialException(SessionCredentialPolicy.Retry);
+                // A successful limits call can precede account discovery. Re-read
+                // identity without rotating a second time before accepting it.
+                if(probe is JsonElement limits && limits.ValueKind==JsonValueKind.Object &&
+                   (limits.TryGetProperty("rateLimits",out _)||limits.TryGetProperty("rateLimitsByLimitId",out _)))
+                {
+                    if(!ownsRefresh())throw new SessionCredentialException(SessionCredentialPolicy.RefreshPending);
+                    var check=await request("account/read",new{refreshToken=false}).ConfigureAwait(false);
+                    if(check.TryGetProperty("account",out var verified)&&verified.ValueKind==JsonValueKind.Object)
+                    {
+                        if(JsonValue.String(verified,"type")!="chatgpt"||!string.Equals(JsonValue.String(verified,"email"),expectedEmail,StringComparison.OrdinalIgnoreCase))
+                            throw new SessionCredentialException("usage_identity_mismatch");
+                        if(!ownsRefresh())throw new SessionCredentialException(SessionCredentialPolicy.RefreshPending);
+                        return limits;
+                    }
+                }
+                throw new SessionCredentialException(SessionCredentialPolicy.Retry){Data={["missingAccount"]=true}};
             }
             if(JsonValue.String(account,"type")!="chatgpt"||!string.Equals(JsonValue.String(account,"email"),expectedEmail,StringComparison.OrdinalIgnoreCase))
                 throw new SessionCredentialException("usage_identity_mismatch");
+            if(!ownsRefresh())throw new SessionCredentialException(SessionCredentialPolicy.RefreshPending);
             return await request("account/rateLimits/read",new{}).ConfigureAwait(false);
         }
         catch(TimeoutException)

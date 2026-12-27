@@ -44,7 +44,7 @@ internal sealed class CodexRpc : IAsyncDisposable
         if (!preserveProvider) { start.ArgumentList.Add("-c"); start.ArgumentList.Add("model_provider=\"openai\""); }
         start.Environment["CODEX_HOME"] = home;
         if (isolatedFileCredentials) start.Environment.Remove("CODEX_CLI_PATH");
-        start.Environment["RUST_LOG"] = "error";
+        start.Environment["RUST_LOG"] = isolatedFileCredentials ? "warn" : "error";
         start.Environment.Remove("CODEX_ACCESS_TOKEN");
         start.Environment.Remove("OPENAI_API_KEY");
         start.Environment.Remove("OPENAI_IDENTITY_TOKEN_FILE");

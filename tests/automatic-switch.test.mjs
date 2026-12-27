@@ -321,3 +321,16 @@ test('automatic continuation never answers its own approval',async()=>{
    request:async()=>({threads:[w]})});
  assert.equal(result.ok,false);assert.equal(result.code,'approval_pending');
 });
+
+for(const from of [1,2])test('standby verification recovers queued turn exactly once from '+from,async()=>{
+ const x=setup(),source=x.state.slots[from-1],dest=x.state.slots[2-from];
+ x.options.allowedIds=[1,2];x.state.activeEmail=source.email;
+ source.snapshot.limits.windows[0].used=100;dest.snapshot.limits.windows[0].used=5;
+ dest.error='temporary';x.switcher.threads.push(otherWaiter());
+ await automaticSwitch(x.options);
+ assert.equal(x.state.automation.waitingContinuation.turnId,'sample');
+ later(x,2);await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);
+ x.state.automation=structuredClone(x.state.automation);later(x,3);dest.error=null;
+ await automaticSwitch(x.options);await automaticSwitch(x.options);
+ assert.deepEqual(x.calls,[[3-from,'chat']]);assert.equal(x.state.automation.waitingContinuation,null);
+});

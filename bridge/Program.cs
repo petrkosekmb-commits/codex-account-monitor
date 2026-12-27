@@ -132,9 +132,10 @@ internal static class Program
                 const bool allowResets=false; // Passive refresh never spends saved resets.
                 await Service.SynchronizeCurrentAsync(ct);
                 // Only explicitly monitored slots are queried. An empty selection contacts no accounts.
+                var priority=method=="refresh"&&msg.TryGetProperty("priority",out var urgent)&&urgent.ValueKind==JsonValueKind.True;
                 var enabled=msg.TryGetProperty("monitored",out var list)
                     ? list.Deserialize<string[]>()??Array.Empty<string>() : Array.Empty<string>();
-                await Task.WhenAll(Service.Accounts.Where(a=>AllowedEmail(a.Email)&&enabled.Contains(a.Email,StringComparer.OrdinalIgnoreCase)).Select(a=>Service.RefreshAccountAsync(a.Key,ct,allowResetCredits:allowResets)));
+                await Task.WhenAll(Service.Accounts.Where(a=>AllowedEmail(a.Email)&&enabled.Contains(a.Email,StringComparer.OrdinalIgnoreCase)).Select(a=>Service.RefreshAccountAsync(a.Key,ct,allowResetCredits:allowResets,priority:priority&&!a.IsCurrent)));
             }
             else if(method=="settle-apply")
             {

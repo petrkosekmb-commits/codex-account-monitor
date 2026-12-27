@@ -101,7 +101,7 @@ async function refresh(allowResetCredits=false){
   if(busy||login?.bridge||login?.rpc)return;busy=true;state.refreshing=true;
   try{
     if(switcher){
-      try{switcherView=await switcher.request('refresh',{allowResetCredits,monitored:accounts.filter((_,i)=>!disabled(i+1))});applySwitcherView();switcherError=null;await reconcileLaunch();}
+      try{switcherView=await switcher.request('refresh',{allowResetCredits,priority:!!(state.automation?.enabled&&state.automation.waitingContinuation&&!switcherView?.pending),monitored:accounts.filter((_,i)=>!disabled(i+1))});applySwitcherView();switcherError=null;await reconcileLaunch();}
       catch{switcherError='Účty nebo spojení s aplikací se nepodařilo ověřit.';for(const s of state.slots)if(s.connected&&!disabled(s.id))s.error=switcherError;}
       await save();return;
     }
@@ -178,7 +178,7 @@ function publicView(){const result=view(state);
   result.available=result.available.filter(id=>!disabled(id));
   result.nextExpected=result.slots.filter(s=>s.availability.nextAt).map(s=>({id:s.id,at:s.availability.nextAt})).sort((a,b)=>a.at-b.at)[0]??null;
   result.readiness=readiness(state,{...switcherView,switching,error:switcherError},automaticAccountIds);
-  result.version='0.4.0';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
+  result.version='0.4.1';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
   result.automationHistory=publicAutomationHistory(state.automationHistory);
   result.switcher={installed:!!switcher,ready:!!switcherView?.ready,desktop:!!switcherView?.desktop,error:switcherError,switching,
     threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.switcher.canReset=!switching&&canResetLaunch(switcherView);result.switcher.canSkip=!switching&&unsentLaunch(state,switcherView);result.switcher.newerWork=newerWork(state,switcherView);result.accountOnlyAllowed=!switching&&!switcherView?.pending&&!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
@@ -384,7 +384,9 @@ const server=http.createServer(async(req,res)=>{
 const port=Number(process.env.ACCOUNT_MONITOR_PORT||55163);
 if(!Number.isInteger(port)||port<1024||port>65535)throw new Error('Neplatný místní port přehledu.');
 await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});origin=`http://127.0.0.1:${server.address().port}`;
-await writeFile(join(DATA,'runtime.json'),JSON.stringify({pid:process.pid,url:origin,key}),{mode:0o600});
+const runtimeTemp=join(DATA,'runtime-'+process.pid+'.tmp');
+await writeFile(runtimeTemp,JSON.stringify({pid:process.pid,url:origin,key}),{mode:0o600,flag:'wx'});
+await rename(runtimeTemp,join(DATA,'runtime.json'));
 await save();console.log(origin);
 void refresh().catch(()=>{});
 const timer=setInterval(()=>{if(!login?.rpc&&!login?.bridge&&!switching)void refresh().catch(()=>{});else if(login&&Date.now()-login.startedAt>15*60*1000)void cancelLogin();},5*60*1000);

@@ -11,6 +11,20 @@ if(args.FirstOrDefault()=="--check-desktop"){
     return;
 }
 await PreparationRegression.RunAsync();
+foreach(var valid in new[]{true,false})
+{
+    var step=0;
+    try{
+        var proof=await InactiveUsageReader.RenewAsync((method,parameters)=>{
+            step++;
+            if(step==1)return Task.FromResult(JsonSerializer.SerializeToElement(new{account=(object?)null}));
+            if(step==2)return Task.FromResult(JsonSerializer.SerializeToElement(new{rateLimits=new{}}));
+            Check(step==3&&method=="account/read"&&!JsonSerializer.SerializeToElement(parameters).GetProperty("refreshToken").GetBoolean(),"recheck does not renew twice");
+            return Task.FromResult(JsonSerializer.SerializeToElement(new{account=new{type="chatgpt",email=valid?"fixture":"other"}}));
+        },()=>true,"fixture");
+        Check(valid&&proof.TryGetProperty("rateLimits",out _),"late verified identity recovers successful probe");
+    }catch(SessionCredentialException ex){Check(!valid&&ex.Code=="usage_identity_mismatch","late identity mismatch rejected");}
+}
 {
     foreach (var evidence in new[]{"","timeout","refresh_token_expired"})
     {
@@ -137,6 +151,16 @@ try {
  try{new RefreshGuard(guardDir).Begin("private-account",auth,9000000);throw new Exception("terminal grant reused");}catch(SessionCredentialException e){Check(e.Code==SessionCredentialPolicy.Reauthenticate,"confirmed rejected credential is not repeatedly refreshed");}
  guard.Begin("private-account",rotated,3000);guard.Failed("private-account",rotated,false,4000,new IOException("network timeout synthetic-secret example-account-one"));
  try{new RefreshGuard(guardDir).Begin("private-account",rotated,4001);throw new Exception("transient retry storm");}catch(SessionCredentialException e){Check(e.Code=="session_refresh_backoff","transient failure uses persisted retry delay");}
+ var quick=new RefreshGuard(guardDir);
+ for(int n=0;n<3;n++){
+    var at=1000000+n*30000;
+    quick.Begin("standby",rotated,at,true);
+    quick.Failed("standby",rotated,false,at);
+    quick=new RefreshGuard(guardDir);
+    try{quick.Begin("standby",rotated,at+29999,true);throw new Exception("too early");}catch(SessionCredentialException ex){Check(ex.Code=="session_refresh_backoff","bounded retry persisted");}
+ }
+ try{quick.Begin("standby",rotated,1090000,true);throw new Exception("retry burst");}catch(SessionCredentialException ex){Check(ex.Code=="session_refresh_backoff","two priority retries only");}
+ quick.Begin("standby",rotated,1360000,true);
  var recoveredGuard=new RefreshGuard(guardDir);var diag=JsonSerializer.Serialize(recoveredGuard.Status("private-account"));
  Check(diag.Contains("IOException:network,timeout")&&!diag.Contains("synthetic-secret")&&!diag.Contains("example.com"),"original sanitized failure survives backoff and restart");
  recoveredGuard.Begin("private-account",rotated,200000);

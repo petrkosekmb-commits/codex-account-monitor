@@ -12,6 +12,7 @@ internal static class SessionCredentialPolicy
     internal static readonly System.Collections.Concurrent.ConcurrentDictionary<string,string> Diagnostics=new();
     internal static string Diagnostic(Exception error)
     {
+        if(error.Data["missingAccount"] is true)return "account_read_missing";
         if(error is SessionCredentialException {FailureCode:not null} failure)return failure.Code+"/"+failure.FailureCode;
         if(error is TimeoutException && error.Data["operation"] is string op &&
            op is "initialize" or "account/read" or "account/rateLimits/read")return "TimeoutException/"+op;
@@ -34,7 +35,7 @@ internal static class SessionCredentialPolicy
 // Only digests, timestamps and fixed status codes are persisted here, never tokens.
 internal sealed class RefreshGuard
 {
-    internal sealed record Entry(string Credential, int Failures, long NextAttemptAt, bool Terminal, string Result, long UpdatedAt, string? FailureDiagnostic = null);
+    internal sealed record Entry(string Credential, int Failures, long NextAttemptAt, bool Terminal, string Result, long UpdatedAt, string? FailureDiagnostic = null, int PriorityAttempts = 0);
     private readonly string _file;
     private readonly object _sync = new();
     private readonly System.Collections.Generic.Dictionary<string,Entry> _entries;
@@ -68,19 +69,27 @@ internal sealed class RefreshGuard
     {
         lock(_sync)return _entries.TryGetValue(RuntimeHome.Hash(key),out var e)?new {e.Failures,e.NextAttemptAt,e.Terminal,e.Result,e.UpdatedAt,e.FailureDiagnostic}:null;
     }
-    internal void Begin(string key,string credential,long now)
+    internal void Begin(string key,string credential,long now,bool priority=false)
     {
         lock(_sync)
         {
             var id=RuntimeHome.Hash(key);var hash=Fingerprint(credential);
             var old=_entries.GetValueOrDefault(id);
+            var attempts=old?.Credential==hash?old.PriorityAttempts:0;
             if(old?.Credential==hash)
             {
                 if(old.Terminal)throw new SessionCredentialException(SessionCredentialPolicy.Reauthenticate);
-                if(now<old.NextAttemptAt)throw new SessionCredentialException("session_refresh_backoff");
+                var due=old.NextAttemptAt;
+                if(old.Result=="refresh_retry_later")
+                {
+                    due=Math.Min(due,old.UpdatedAt+300000L);
+                    if(priority&&attempts<2)due=Math.Min(due,old.UpdatedAt+30000L);
+                }
+                if(now<due)throw new SessionCredentialException("session_refresh_backoff");
+                if(priority&&old.Result=="refresh_retry_later"&&attempts<2)attempts++;
             }
             // Persist before contacting the refresh endpoint, including across restarts.
-            _entries[id]=new(hash,old?.Credential==hash?old.Failures:0,now+10*60*1000,false,"refresh_started",now,old?.Credential==hash?old.FailureDiagnostic:null);Save();
+            _entries[id]=new(hash,old?.Credential==hash?old.Failures:0,now+10*60*1000,false,"refresh_started",now,old?.Credential==hash?old.FailureDiagnostic:null,attempts);Save();
         }
     }
     internal void Failed(string key,string credential,bool terminal,long now,Exception? error=null)
@@ -89,8 +98,8 @@ internal sealed class RefreshGuard
         {
             var id=RuntimeHome.Hash(key);var hash=Fingerprint(credential);var old=_entries.GetValueOrDefault(id);
             var failures=Math.Min(16,(old?.Credential==hash?old.Failures:0)+1);
-            var delay=Math.Min(30*60*1000L,60*1000L*(1L<<Math.Min(failures,5)));
-            _entries[id]=new(hash,failures,terminal?long.MaxValue:now+delay,terminal,terminal?"refresh_rejected":"refresh_retry_later",now,error==null?null:SessionCredentialPolicy.Diagnostic(error));Save();
+            var delay=Math.Min(300000L,30000L*(1L<<Math.Min(failures-1,4)));
+            _entries[id]=new(hash,failures,terminal?long.MaxValue:now+delay,terminal,terminal?"refresh_rejected":"refresh_retry_later",now,error==null?null:SessionCredentialPolicy.Diagnostic(error),old?.Credential==hash?old.PriorityAttempts:0);Save();
         }
     }
     internal void Succeeded(string key,long now)
@@ -99,7 +108,7 @@ internal sealed class RefreshGuard
         {
             var id=RuntimeHome.Hash(key);
             if(!_entries.TryGetValue(id,out var old)||old.Result=="verified")return;
-            _entries[id]=old with {Failures=0,NextAttemptAt=0,Terminal=false,Result="verified",UpdatedAt=now,FailureDiagnostic=null};Save();
+            _entries[id]=old with {Failures=0,NextAttemptAt=0,Terminal=false,Result="verified",PriorityAttempts=0,UpdatedAt=now,FailureDiagnostic=null};Save();
         }
     }
 }

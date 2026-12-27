@@ -29,6 +29,7 @@ internal sealed class AccountService
     public int RefreshingCount => _queries.RunningCount;
     public event Action? Changed;
     private readonly RefreshCoordinator _queries;
+    private readonly AsyncLocal<bool> _priority = new();
     private readonly AsyncLocal<bool> _allowResetCredits = new();
     private readonly ResetCreditCoordinator _resetCredits;
     internal ResetCreditCoordinator.ConfirmedUse? LastConfirmedReset(string key)=>_resetCredits.LastConfirmedUse(key);
@@ -127,7 +128,7 @@ internal sealed class AccountService
             if (result != null) updated?.Invoke(result);
         })).ConfigureAwait(false);
     }
-    public async Task RefreshAccountAsync(string key, CancellationToken cancellation, bool supersede = false, bool allowResetCredits = false)
+    public async Task RefreshAccountAsync(string key, CancellationToken cancellation, bool supersede = false, bool allowResetCredits = false, bool priority = false)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, _shutdown.Token);
         linked.Token.ThrowIfCancellationRequested();
@@ -137,8 +138,9 @@ internal sealed class AccountService
         // RefreshCoordinator captures this request's execution context. A joined
         // read-only refresh is never upgraded by a concurrent opt-in caller.
         _allowResetCredits.Value=allowResetCredits;
+        _priority.Value=priority;
         try { await _queries.Schedule(key, linked.Token, supersede).ConfigureAwait(false); }
-        finally { _allowResetCredits.Value=false; }
+        finally { _allowResetCredits.Value=false; _priority.Value=false; }
     }
     private async Task RefreshCoreAsync(string key, CancellationToken cancellation)
     {
@@ -205,7 +207,7 @@ internal sealed class AccountService
                     !SessionCredentialPolicy.IsDesktopOwned(key,profile.RequiresApply,CanonicalAuthExists()?ReadCanonicalAuth():null);
             }
             if(!OwnsRegistration())return;
-            if(renewing)RefreshHealth.Begin(key,authJson,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if(renewing)RefreshHealth.Begin(key,authJson,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),_priority.Value);
             await using var home = new RuntimeHome(Vault.DirectoryPath, authJson);
             string? email = null, plan = null;
             var committed=false;

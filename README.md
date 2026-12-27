@@ -1,3 +1,7 @@
+## Account Monitor 0.4.1
+
+Při dočasně chybějící identitě se po úspěšném načtení limitů znovu ověří účet bez další obnovy přihlášení. Při čekání na zálohu jsou povoleny dva přednostní pokusy s odstupem alespoň 30 sekund. Běžné prodlevy po dočasné chybě jsou nejvýše pět minut. Potvrzené odmítnutí přihlášení vyžaduje nové přihlášení. Přehled upozorňuje na neověřenou zálohu. Pokračování vyžaduje ověřený cíl a původní úlohu.
+
 ## Account Monitor 0.4.0
 
 Při automatickém přepínání se chat čekající na schválení nebo odpověď nevybírá. Jiná jednoznačně určená rozpracovaná úloha může pokračovat. Další skutečně běžící úloha přepnutí zastaví. Ruční přepínání zůstává opatrnější. Monitor za uživatele nic neschvaluje. Po restartu Codexu může být nutné znovu otevřít původní čekající požadavek.
