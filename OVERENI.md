@@ -1,3 +1,7 @@
+## Account Monitor 0.4.2
+
+Po souhlasu okna monitor sleduje ukončení procesu a vyčká i na později ukončené podřízené procesy. Při dočasně nedostupném přihlášení čeká až deset sekund na dvě shodná ověření původního účtu. Při změně identity nebo opětovném spuštění se přechod zastaví bez přepsání účtu. Odmítnutí zavření se respektuje. Pokračování vyžaduje původní chat a potvrzení nového tahu.
+
 ## Account Monitor 0.4.1
 
 Při dočasně chybějící identitě se po úspěšném načtení limitů znovu ověří účet bez další obnovy přihlášení. Při čekání na zálohu jsou povoleny dva přednostní pokusy s odstupem alespoň 30 sekund. Běžné prodlevy po dočasné chybě jsou nejvýše pět minut. Potvrzené odmítnutí přihlášení vyžaduje nové přihlášení. Přehled upozorňuje na neověřenou zálohu. Pokračování vyžaduje ověřený cíl a původní úlohu.

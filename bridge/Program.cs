@@ -343,7 +343,13 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
     private readonly string? Selected;private readonly string Target;private CodexRpc? Metadata;
     public PreservingBackend(AccountService service,DesktopSessionMonitor sessions,string target,string? selected,bool accountOnly=false,string? expectedTurn=null,bool automatic=false)
     {Automatic=automatic;ExpectedTurn=expectedTurn;AccountOnly=accountOnly;Service=service;Sessions=sessions;Selected=selected;Target=target;Backend=new(service,sessions,target);}
-    public Task<string?> CurrentAccountAsync(CancellationToken c)=>Backend.CurrentAccountAsync(c);
+    private string? closedSource;
+    public async Task<string?> CurrentAccountAsync(CancellationToken c){
+        if(closedSource is not string source)return await Backend.CurrentAccountAsync(c);
+        closedSource=null;
+        return await DesktopClose.StableSourceAsync(source,()=>Backend.CurrentAccountAsync(c),
+            ()=>RuntimeLocator.AnyDesktopRunning(Service.Installation.DesktopPath),ct=>Task.Delay(250,ct),c);
+    }
     public async Task<SwitchChat[]> CaptureAsync(CancellationToken c)
     {
         await Sessions.WaitForDiscoveryAsync(c);
@@ -381,7 +387,14 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
                 throw new SwitchPreconditionException("Před zavřením se úloha změnila. Ověř její stav.");
         }
         SwitchPreflight.RequireCapacity(Service.Accounts.Single(a=>a.Key==Target).Usage,DateTimeOffset.UtcNow);
-        if(AccountOnly){Sessions.RestartDiscovery();await Sessions.WaitForDiscoveryAsync(c);ValidateAccountOnly();}if(Metadata!=null){await Metadata.DisposeAsync();Metadata=null;}if(OperatingSystem.IsWindows()){await DesktopClose.CloseAsync(Service.Installation.DesktopPath,()=>RuntimeLocator.AnyDesktopRunning(Service.Installation.DesktopPath),c);Sessions.RestartDiscovery();}else await Backend.CloseDesktopAsync(c);}
+        if(AccountOnly){Sessions.RestartDiscovery();await Sessions.WaitForDiscoveryAsync(c);ValidateAccountOnly();}if(Metadata!=null){await Metadata.DisposeAsync();Metadata=null;}if(OperatingSystem.IsWindows()){
+            var source=Service.Vault.Data.PendingSwitch?.SourceAccountKey;
+            if(string.IsNullOrEmpty(source)||await Backend.CurrentAccountAsync(c)!=source)
+                throw new DesktopCloseException("Původní účet nebyl před zavřením ověřen.");
+            await DesktopClose.CloseAsync(Service.Installation.DesktopPath,()=>RuntimeLocator.AnyDesktopRunning(Service.Installation.DesktopPath),c);
+            closedSource=source;
+            Sessions.RestartDiscovery();
+        }else await Backend.CloseDesktopAsync(c);}
     public Task ApplyAccountAsync(string key,string? source,CancellationToken c)=>Backend.ApplyAccountAsync(key,source,c);
     public async Task LaunchDesktopAsync(CancellationToken c)
     {

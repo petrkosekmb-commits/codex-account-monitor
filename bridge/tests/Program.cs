@@ -13,6 +13,12 @@ static JsonElement Snapshot(long revision,long? updatedAt,bool waiting)
 static SessionActivityLedger Ledger(){var l=new SessionActivityLedger();l.Discover("chat","owner");l.CompleteDiscovery();return l;}
 static void Check(bool condition,string label){if(!condition)throw new Exception(label);Console.WriteLine("PASS "+label);}
 if(args.FirstOrDefault()=="--desktop-close-fixture"){DesktopCloseFixture.Run(args.ElementAtOrDefault(1)=="refuse");return;}
+var reads42=new Queue<string?>(new string?[]{null,"a",null,"a","a"});
+Check(await DesktopClose.StableSourceAsync("a",()=>Task.FromResult(reads42.Dequeue()),()=>false,_=>Task.CompletedTask,CancellationToken.None)=="a"&&reads42.Count==0,"late source requires consecutive matches");
+foreach(var mode42 in new[]{"changed","reopened","missing"}){
+    try{await DesktopClose.StableSourceAsync("a",()=>Task.FromResult<string?>(mode42=="changed"?"b":null),()=>mode42=="reopened",_=>Task.CompletedTask,CancellationToken.None);throw new Exception("unsafe source");}
+    catch(DesktopCloseException){Check(true,"blocked after close "+mode42);}
+}
 int quietChecks=0;
 await DesktopClose.WaitForQuietAsync(()=>++quietChecks==3,_=>Task.CompletedTask,CancellationToken.None);
 Check(quietChecks==7,"late desktop child restarts quiet interval");
