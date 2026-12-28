@@ -334,3 +334,28 @@ for(const from of [1,2])test('standby verification recovers queued turn exactly 
  await automaticSwitch(x.options);await automaticSwitch(x.options);
  assert.deepEqual(x.calls,[[3-from,'chat']]);assert.equal(x.state.automation.waitingContinuation,null);
 });
+
+for(const from of [1,2])for(const missing of [false,true])test('one switch for two witnessed quota failures '+from+' missing timestamp '+missing,async()=>{
+ const x=setup(),source=x.state.slots[from-1],dest=x.state.slots[2-from];
+ x.options.allowedIds=[1,2];x.state.activeEmail=source.email;
+ source.snapshot.limits.windows[0].used=50;dest.snapshot.limits.windows[0].used=5;
+ const chats=['a','b','other'].map(id=>({id,status:'active',lastTurnStatus:'inProgress',lastTurnId:'old'+id,lastTurnStartedAtMs:now-600000}));
+ x.switcher.threads=[...chats,otherWaiter()];
+ await automaticSwitch(x.options);later(x,1);
+ source.snapshot.limits.windows[0].used=100;
+ for(const t of chats)Object.assign(t,{status:'idle',lastTurnStatus:'failed',lastTurnCompletedAtMs:missing?null:now+59000,lastTurnErrorCode:t.id==='other'?'network':'usageLimitExceeded'});
+ let calls=0;
+ x.options.switchAccount=async(id,threadId,resume,beforeTurnId,email,batch)=>{
+  calls++;assert.deepEqual(batch,{a:'olda',b:'oldb'});assert.equal(id,3-from);
+  return runSwitch({state:x.state,id,threadId,batch,automatic:true,expectedEmail:dest.email,beforeTurnId,apply:()=>{},save:async()=>{},
+   request:async()=>({ready:true,desktop:true,accounts:[{email:dest.email,current:true}],receipt:{planId:'p',items:Object.entries(batch).map(([threadId,original])=>({threadId,original,message:'msg'+threadId,turn:'new'+threadId,state:'Resumed'}))}})});
+ };
+ await automaticSwitch(x.options);await automaticSwitch(x.options);
+ assert.equal(calls,1);assert.equal(x.state.lastSwitch.status,'complete');assert.equal(x.state.lastSwitch.receipt.items.length,2);
+});
+test('partial group receipt never confirms a batch',async()=>{
+ const x=setup(),email=x.state.slots[1].email;
+ const result=await runSwitch({state:x.state,id:2,threadId:'a',batch:{a:'x',b:'y'},automatic:true,expectedEmail:email,apply:()=>{},save:async()=>{},
+ request:async()=>({ready:true,desktop:true,accounts:[{email,current:true}],receipt:{planId:'p',items:[{threadId:'a',original:'x',message:'m',turn:'n',state:'Resumed'}]}})});
+ assert.equal(result.ok,false);assert.equal(result.code,'receipt_missing');
+});

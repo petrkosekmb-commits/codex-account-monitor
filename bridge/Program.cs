@@ -272,19 +272,28 @@ internal static class Program
                 var current=await Service.CurrentAccountKeyAsync(ct);
                 SwitchPreflight.ValidateSource(source,current);
                 SwitchPreflight.Validate(current,target.Key,method=="resume",Vault.Data.PendingSwitch);
+                Dictionary<string,string>? batch=null;
+                if(msg.TryGetProperty("batch",out var group)){
+                    batch=group.Deserialize<Dictionary<string,string>>();
+                    if(!automatic||batch==null||batch.Count<2||threadId==null||!batch.TryGetValue(threadId,out var first)||
+                       first!=msg.GetProperty("beforeTurnId").GetString()||!OperatingSystem.IsWindows())
+                        throw new SwitchPreconditionException("Neplatný výběr úloh.");
+                }
                 await using var backend=new PreservingBackend(Service,Sessions,target.Key,threadId,accountOnly,
-                    msg.TryGetProperty("beforeTurnId",out var expectedTurn)?expectedTurn.GetString():null,automatic);
+                    msg.TryGetProperty("beforeTurnId",out var expectedTurn)?expectedTurn.GetString():null,automatic,batch);
                 var coordinator=new AccountSwitchCoordinator(backend,
                     plan=>{lock(Vault.SyncRoot){Vault.Data.PendingSwitch=plan;Vault.Save();}},
-                    plan=>Send(new{notification="switchProgress",phase=plan.Phase.ToString(),accountApplied=plan.AccountApplied,planId=plan.Id,original=plan.Chats.FirstOrDefault()?.OriginalTurnId,message=plan.Chats.FirstOrDefault()?.ContinueMessageId,turn=backend.ReceiptTurn}),
+                    plan=>Send(new{notification="switchProgress",phase=plan.Phase.ToString(),accountApplied=plan.AccountApplied,planId=plan.Id,original=plan.Chats.FirstOrDefault()?.OriginalTurnId,message=plan.Chats.FirstOrDefault()?.ContinueMessageId,turn=batch==null?backend.ReceiptTurn:null}),
                     e=>e is DesktopCloseException?e.Message:e is TimeoutException?"Codex včas nepotvrdil zavření nebo otevření chatu. Zkontroluj jeho stav.":"Operace přepnutí selhala; případný neověřený požadavek na pokračování neopakuj naslepo.");
                 dispatched=true;
-                var plan=method=="resume"?Vault.Data.PendingSwitch:await SwitchPreparation.PrepareAsync(backend,target.Key,DateTimeOffset.UtcNow,p=>{lock(Vault.SyncRoot){Vault.Data.PendingSwitch=p;Vault.Save();}Send(new{notification="switchProgress",phase=p.Phase.ToString(),accountApplied=p.AccountApplied,planId=p.Id});},ct,source,accountOnly);
+                var plan=method=="resume"?Vault.Data.PendingSwitch:await SwitchPreparation.PrepareAsync(backend,target.Key,DateTimeOffset.UtcNow,p=>{lock(Vault.SyncRoot){Vault.Data.PendingSwitch=p;Vault.Save();}Send(new{notification="switchProgress",phase=p.Phase.ToString(),accountApplied=p.AccountApplied,planId=p.Id});},ct,source,accountOnly,batch?.Count??1);
                 if(plan==null||plan.TargetAccountKey!=target.Key)throw new SwitchPreconditionException("Uložený přechod neodpovídá vybranému účtu. Pokračování nebylo odesláno.");
                 try
                 {
                     if(!await coordinator.RunAsync(plan,ct))throw new IncompleteSwitchException();
-                    if(plan.Chats.SingleOrDefault() is SwitchChat chat)
+                    if(batch!=null)
+                        receipt=new {planId=plan.Id,items=plan.Chats.Select(x=>new {threadId=x.Id,original=x.OriginalTurnId,message=x.ContinueMessageId,turn=backend.Turns.GetValueOrDefault(x.Id),state=x.ResumeState.ToString()}).ToArray()};
+                    else if(plan.Chats.SingleOrDefault() is SwitchChat chat)
                         receipt=new {planId=plan.Id,original=chat.OriginalTurnId,message=chat.ContinueMessageId,turn=backend.ReceiptTurn};
                 }
                 catch
@@ -296,7 +305,7 @@ internal static class Program
                         {
                             if(!RuntimeLocator.AnyDesktopRunning(Service.Installation.DesktopPath) && File.Exists(Service.Installation.DesktopPath))
                                 Process.Start(plan.Chats.Count==0 ? DesktopLaunch.AccountOnly(Service.Installation.DesktopPath)
-                                    : DesktopLaunch.Create(Service.Installation.DesktopPath,plan.Chats.Single().Id))?.Dispose();
+                                    : DesktopLaunch.Create(Service.Installation.DesktopPath,plan.Chats.First().Id))?.Dispose();
                         }
                         catch { /* Retain the original diagnostic and saved checkpoint. */ }
                     }
@@ -338,11 +347,22 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
 {
     private readonly AccountService Service;private readonly DesktopSessionMonitor Sessions;private readonly DesktopSwitchBackend Backend;
     private readonly bool AccountOnly,Automatic;
+    private readonly Dictionary<string,string>? Batch;
+    internal readonly Dictionary<string,string> Turns=new();
+    private void ValidateGroup(DesktopThreadState[] threads){
+        if(Batch==null)return;
+        foreach(var pair in Batch){
+            var t=threads.SingleOrDefault(x=>x.Id==pair.Key);
+            if(t==null||t.Waiting||t.Status!="idle"||string.IsNullOrEmpty(pair.Value)||t.LastTurnId!=pair.Value||
+               t.LastTurnStatus!="failed"||t.LastTurnErrorCode!="usageLimitExceeded")
+                throw new SwitchPreconditionException("Skupina úloh přerušených limitem se změnila.");
+        }
+    }
     public string? ReceiptTurn {get;private set;}
     private readonly string? ExpectedTurn;
     private readonly string? Selected;private readonly string Target;private CodexRpc? Metadata;
-    public PreservingBackend(AccountService service,DesktopSessionMonitor sessions,string target,string? selected,bool accountOnly=false,string? expectedTurn=null,bool automatic=false)
-    {Automatic=automatic;ExpectedTurn=expectedTurn;AccountOnly=accountOnly;Service=service;Sessions=sessions;Selected=selected;Target=target;Backend=new(service,sessions,target);}
+    public PreservingBackend(AccountService service,DesktopSessionMonitor sessions,string target,string? selected,bool accountOnly=false,string? expectedTurn=null,bool automatic=false,Dictionary<string,string>? batch=null)
+    {Batch=batch;Automatic=automatic;ExpectedTurn=expectedTurn;AccountOnly=accountOnly;Service=service;Sessions=sessions;Selected=selected;Target=target;Backend=new(service,sessions,target);}
     private string? closedSource;
     public async Task<string?> CurrentAccountAsync(CancellationToken c){
         if(closedSource is not string source)return await Backend.CurrentAccountAsync(c);
@@ -359,9 +379,10 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
         if(AccountOnly){ValidateAccountOnly();return Array.Empty<SwitchChat>();}
         if(Selected==null)throw new InvalidOperationException("Rozpracovaný chat není ověřený.");
         if(discovered.Any(t=>SwitchPreflight.Conflicts(t,Selected,Automatic)))throw new SwitchPreconditionException("Vybraný chat čeká na odpověď nebo běží další úloha.");
-        var candidates=discovered.Where(t=>t.Id==Selected).ToArray();
+        ValidateGroup(discovered);
+        var candidates=discovered.Where(t=>Batch?.ContainsKey(t.Id)??(t.Id==Selected)).ToArray();
         if(candidates.Any(t=>t.Status!="active"&&t.LastTurnStatus=="completed"&&t.Goal is not ("active" or "usageLimited")))throw new InvalidOperationException("Chat už byl dokončen; automatické pokračování není potřeba.");
-        if(candidates.Length!=1 || string.IsNullOrEmpty(candidates[0].LastTurnId) || candidates[0].LastTurnId!=ExpectedTurn)
+        if(Batch==null&&(candidates.Length!=1 || string.IsNullOrEmpty(candidates[0].LastTurnId) || candidates[0].LastTurnId!=ExpectedTurn))
             throw new SwitchPreconditionException("Původní úloha nebyla potvrzena.");
         var chats=candidates.Select(t=>new SwitchChat{Id=t.Id,OriginalTitle=t.Title??"",OriginalTurnId=t.LastTurnId,OriginalGoal=t.Goal}).ToList();
         if(chats.Count==0)throw new InvalidOperationException("Nebyla nalezena rozpracovaná úloha.");
@@ -382,6 +403,7 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
     public async Task CloseDesktopAsync(CancellationToken c){
         if(!AccountOnly){
             var latest=Sessions.Threads;
+            ValidateGroup(latest);
             if(string.IsNullOrEmpty(ExpectedTurn)||!latest.Any(t=>t.Id==Selected&&t.LastTurnId==ExpectedTurn&&t.LastTurnStatus!="completed")||
                 latest.Any(t=>SwitchPreflight.Conflicts(t,Selected,Automatic)))
                 throw new SwitchPreconditionException("Před zavřením se úloha změnila. Ověř její stav.");
@@ -407,9 +429,9 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
                 {
                     var plan=Service.Vault.Data.PendingSwitch;
                     if(plan==null||!plan.AccountApplied||plan.TargetAccountKey!=Target||
-                        plan.Phase!=SwitchPhase.Launching||plan.Chats.Count!=(AccountOnly?0:1))
+                        plan.Phase!=SwitchPhase.Launching||plan.Chats.Count!=(AccountOnly?0:(Batch?.Count??1)))
                         throw new InvalidDataException("Stav spuštění se změnil.");
-                    return AccountOnly ? DesktopLaunch.AccountOnly(path) : DesktopLaunch.Create(path,plan.Chats.Single().Id);
+                    return AccountOnly ? DesktopLaunch.AccountOnly(path) : DesktopLaunch.Create(path,plan.Chats.First().Id);
                 }
             }
             await DesktopLaunch.EnsureStartedAsync(
@@ -454,12 +476,12 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
         if(SwitchContinuation.Decide(chat,thread) is ChatResumeState settled)return settled;
         if(await CurrentAccountAsync(c)!=Target)throw new InvalidOperationException("Aktivní účet se změnil.");
           var latest=Sessions.Threads;
-          if(latest.Any(t=>SwitchPreflight.Conflicts(t,chat.Id,Automatic))||
+          if(latest.Any(t=>SwitchPreflight.Conflicts(t,chat.Id,Automatic)&&!(Batch!=null&&Turns.TryGetValue(t.Id,out var prior)&&prior==t.LastTurnId))||
              !latest.Any(t=>t.Id==chat.Id&&t.LastTurnId==chat.OriginalTurnId&&t.Status=="idle"&&!t.Waiting))
               throw new InvalidOperationException("Pokračování čeká, protože je rozpracovaný další chat.");
           sending();
-        return await ContinuationReceipt.SendOnceAsync(chat,
-            ()=>Sessions.SendToOwnerAsync(thread,"thread-follower-start-turn",SwitchContinuation.StartParameters(chat),2,c,Automatic),
+        var outcome=await ContinuationReceipt.SendOnceAsync(chat,
+            ()=>Sessions.SendToOwnerAsync(thread,"thread-follower-start-turn",SwitchContinuation.StartParameters(chat),2,c,Automatic,Batch==null?null:Turns),
             ()=>Sessions.Threads.FirstOrDefault(t=>t.Id==chat.Id),
             async()=>await CurrentAccountAsync(c)==Target,()=>Task.Delay(1000,c),error=>{
                 // Keep the first transport failure across later manual retries.
@@ -471,7 +493,12 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
                     using var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read);
                     JsonSerializer.Serialize(file,new{at=DateTimeOffset.UtcNow,phase="receipt",errorType=error.GetType().Name});
                 }catch(Exception){ /* Diagnostics must not replace the send outcome. */ }
-            },c,id=>ReceiptTurn=id);
+            },c,id=>{ReceiptTurn=id;Turns[chat.Id]=id;});
+        if(Batch!=null&&!Turns.ContainsKey(chat.Id)){
+            var fresh=Sessions.Threads.FirstOrDefault(t=>t.Id==chat.Id);
+            if(ContinuationReceipt.Evidence(chat,fresh)!=null)Turns[chat.Id]=fresh!.LastTurnId!;
+        }
+        return outcome;
     }
     public async ValueTask DisposeAsync(){if(Metadata!=null)await Metadata.DisposeAsync();await Backend.DisposeAsync();}
 }

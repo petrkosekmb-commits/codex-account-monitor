@@ -1,3 +1,7 @@
+## Account Monitor 0.4.3
+
+Pokud monitor na stejném účtu zaznamená přechod více rozpracovaných úloh do chyby vyčerpání limitu, uloží jejich identifikátory a původní tahy do jednoho plánu. Spuštění dalšího chatu nebo změna původního tahu před zavřením přechod zastaví. Po jednom přepnutí se každému vybranému chatu předává samostatné pokračování. Úspěch vyžaduje potvrzení všech zpráv. Při neúplném potvrzení se zprávy automaticky neopakují. Čekající dotazy a jiné chyby se do skupiny nezahrnují.
+
 ## Account Monitor 0.4.2
 
 Po souhlasu okna monitor sleduje ukončení procesu a vyčká i na později ukončené podřízené procesy. Při dočasně nedostupném přihlášení čeká až deset sekund na dvě shodná ověření původního účtu. Při změně identity nebo opětovném spuštění se přechod zastaví bez přepsání účtu. Odmítnutí zavření se respektuje. Pokračování vyžaduje původní chat a potvrzení nového tahu.

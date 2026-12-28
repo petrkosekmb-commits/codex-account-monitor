@@ -178,11 +178,11 @@ function publicView(){const result=view(state);
   result.available=result.available.filter(id=>!disabled(id));
   result.nextExpected=result.slots.filter(s=>s.availability.nextAt).map(s=>({id:s.id,at:s.availability.nextAt})).sort((a,b)=>a.at-b.at)[0]??null;
   result.readiness=readiness(state,{...switcherView,switching,error:switcherError},automaticAccountIds);
-  result.version='0.4.2';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
+  result.version='0.4.3';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
   result.automationHistory=publicAutomationHistory(state.automationHistory);
   result.switcher={installed:!!switcher,ready:!!switcherView?.ready,desktop:!!switcherView?.desktop,error:switcherError,switching,
     threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.switcher.canReset=!switching&&canResetLaunch(switcherView);result.switcher.canSkip=!switching&&unsentLaunch(state,switcherView);result.switcher.newerWork=newerWork(state,switcherView);result.accountOnlyAllowed=!switching&&!switcherView?.pending&&!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
-async function switchAccount(id,threadId,resume=false,expectedTurnId,expectedSourceEmail){
+async function switchAccount(id,threadId,resume=false,expectedTurnId,expectedSourceEmail,batch){
   if(disabled(id)||!switcher||!switcherView?.ready||switching||busy||login?.bridge||login?.rpc)throw Object.assign(new Error('Přepínač není připravený nebo právě probíhá jiná operace.'),{code:'not_dispatched'});
   const slot=state.slots.find(s=>s.id===id);if(!slot?.connected)throw new Error('Nejdřív jednou přihlas vybraný účet.');
   if(resume){
@@ -199,8 +199,8 @@ async function switchAccount(id,threadId,resume=false,expectedTurnId,expectedSou
   if(expectedTurnId&&expectedTurnId!==beforeTurnId)throw Object.assign(new Error('Úloha se změnila.'),{code:'not_dispatched'});
   switching=true;busy=true;
   try{
-    const result=await runSwitch({state,id,threadId,resume,automatic:!!expectedSourceEmail&&!!expectedTurnId&&!resume,accountOnly:!threadId,save,beforeTurnId,expectedEmail:slot.email,expectedPlan,requireReceipt:true,
-      request:(method,selected)=>switcher.request(method,method==='status'?{}:{email:slot.email,threadId:selected,beforeTurnId,expectedPlan,accountOnly:!threadId,expectedSourceEmail},method==='status'?10000:11*60*1000),
+    const result=await runSwitch({state,id,threadId,resume,batch,automatic:!!expectedSourceEmail&&!!expectedTurnId&&!resume,accountOnly:!threadId,save,beforeTurnId,expectedEmail:slot.email,expectedPlan,requireReceipt:true,
+      request:(method,selected)=>switcher.request(method,method==='status'?{}:{email:slot.email,threadId:selected,beforeTurnId,expectedPlan,accountOnly:!threadId,expectedSourceEmail,batch},method==='status'?10000:11*60*1000),
       apply:result=>{switcherView=result;applySwitcherView();}});
     if(result.ok)switcherError=null;
     else if(!threadId&&['Applying','Closing'].includes(switcherView?.pending?.phase)){

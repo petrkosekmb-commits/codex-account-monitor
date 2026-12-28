@@ -11,7 +11,7 @@ export function receiptMatches(thread,receipt){
 }
 export function recoverConfirmation(state,view,now=Date.now()){
   const last=state.lastSwitch,proof=last?.receipt;
-  if(!proof?.planId||view?.pending||!view?.desktop||!view.ready||last.status==='complete'||
+  if(last?.batch||!proof?.planId||view?.pending||!view?.desktop||!view.ready||last.status==='complete'||
     last.continuationStatus==='failed'||now-last.requestedAt>86400000)return false;
   const target=state.slots.find(s=>s.id===last.id);
   if(!target||!view.accounts?.some(a=>a.current&&a.email?.toLowerCase()===target.email.toLowerCase()))return false;
@@ -67,7 +67,7 @@ export async function verifyContinuation({view,threadId,automatic=false,request,
   }
 }
 
-export async function runSwitch({state,id,threadId,resume,automatic=false,accountOnly=false,request,apply,save,now=Date.now,wait,beforeTurnId,expectedEmail,expectedPlan,requireReceipt=false}){
+export async function runSwitch({state,id,threadId,resume,batch,automatic=false,accountOnly=false,request,apply,save,now=Date.now,wait,beforeTurnId,expectedEmail,expectedPlan,requireReceipt=false}){
   const previous=state.lastSwitch;
   // A rejected resume may not produce a single helper progress event. Keep the
   // original checkpoint, including the source and receipt, through that gap.
@@ -78,7 +78,7 @@ export async function runSwitch({state,id,threadId,resume,automatic=false,accoun
   if(samePlan){
     state.lastSwitch={...previous,status:'requested',resumedAt:now()};
     delete state.lastSwitch.error;delete state.lastSwitch.errorCode;
-  }else state.lastSwitch={id,threadId,automatic,sourceId:state.slots?.find(s=>s.email.toLowerCase()===state.activeEmail?.toLowerCase())?.id,requestedAt:now(),status:'requested',phase:'Preparing',accountStatus:'unconfirmed',continuationStatus:'unconfirmed'};
+  }else state.lastSwitch={id,threadId,automatic,...(batch?{batch}:{}),sourceId:state.slots?.find(s=>s.email.toLowerCase()===state.activeEmail?.toLowerCase())?.id,requestedAt:now(),status:'requested',phase:'Preparing',accountStatus:'unconfirmed',continuationStatus:'unconfirmed'};
   try{
     await save();
     const result=await request(resume?'resume':'switch',threadId);
@@ -89,6 +89,17 @@ export async function runSwitch({state,id,threadId,resume,automatic=false,accoun
       return {ok:true};
     }
     const receipt=result.receipt??state.lastSwitch.receipt;
+    if(batch){
+      const ids=Object.keys(batch),items=receipt?.items;
+      if(!automatic||!expectedEmail||!result.ready||!result.desktop||result.pending||!receipt?.planId||
+        (state.lastSwitch.planId&&receipt.planId!==state.lastSwitch.planId)||!Array.isArray(items)||items.length!==ids.length||
+        new Set(items.map(i=>i.message)).size!==ids.length||new Set(items.map(i=>i.turn)).size!==ids.length||
+        !ids.every(key=>items.some(i=>i.threadId===key&&i.original===batch[key]&&i.message&&i.turn&&i.turn!==i.original&&
+          ['Resumed','Completed'].includes(i.state))))
+          throw failure('receipt_missing','Nejsou potvrzená všechna pokračování. Zprávy se automaticky neopakují.');
+      state.lastSwitch={...state.lastSwitch,receipt,status:'complete',phase:'Finished',accountStatus:'confirmed',continuationStatus:'confirmed'};
+      return {ok:true};
+    }
     if(requireReceipt&&(!receipt?.planId||!receipt.original||!receipt.message||receipt.original!==beforeTurnId||
         (expectedPlan&&expectedPlan!==receipt.planId)||result.pending))
       throw failure('receipt_missing','Chybí potvrzení původního přechodu. Ověř stav chatu.');

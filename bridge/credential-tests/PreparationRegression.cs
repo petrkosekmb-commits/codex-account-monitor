@@ -17,6 +17,14 @@ internal static class PreparationRegression
         {
             try{await SwitchPreparation.PrepareAsync(backend,"target",DateTimeOffset.UtcNow,_=>throw new Exception("unexpected checkpoint"),CancellationToken.None,"source",true);throw new Exception("account-only captured a chat");}catch(InvalidDataException){}
         }
+        await using(var backend=new Fixture(new[]{new SwitchChat{Id=id,OriginalTurnId="a"},new SwitchChat{Id=Guid.NewGuid().ToString(),OriginalTurnId="b"}}))
+        {
+            AccountSwitchPlan? saved=null;
+            var plan=await SwitchPreparation.PrepareAsync(backend,"target",DateTimeOffset.UtcNow,p=>saved=p,CancellationToken.None,"source",false,2);
+            var coordinator=new AccountSwitchCoordinator(backend,p=>saved=p,_=>{},_=>"failure");
+            Require(await coordinator.RunAsync(plan,CancellationToken.None)&&saved==null&&backend.Operations==5&&backend.Sends==2&&plan.Chats.Select(t=>t.ContinueMessageId).Distinct().Count()==2,"batch coordination");
+            Console.WriteLine("PASS one account change and two distinct continuations");
+        }
         foreach(var title in new[]{"", " ", "[261101] ", "Original title"})
         {
             await using var backend=new Fixture(new[]{new SwitchChat{Id=id,OriginalTitle=title}});

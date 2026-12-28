@@ -157,7 +157,7 @@ internal sealed class Relay(Process native, string home) : IDisposable
         if (!response.TryGetProperty("result", out var result)) throw new InvalidDataException("Server nemohl ověřit stav chatu.");
         return result;
     }
-    private async Task PreflightAsync(string threadId, string? expectedTurnId, bool automatic, CancellationToken cancellation)
+    private async Task PreflightAsync(string threadId, string? expectedTurnId, bool automatic, JsonElement prior, CancellationToken cancellation)
     {
         var found = false;
         string? cursor = null;
@@ -171,7 +171,14 @@ internal sealed class Relay(Process native, string home) : IDisposable
                 var read = await ResultAsync("thread/read", new { threadId = value, includeTurns = false }, cancellation);
                 var thread = read.GetProperty("thread");
                 if (!RelayProtocol.IsRoot(thread)) continue;
-                if (!RelayProtocol.CanStayOpen(thread,value,threadId,automatic)) throw new InvalidDataException("Jiný chat běží nebo čeká na zásah.");
+                if (!RelayProtocol.CanStayOpen(thread,value,threadId,automatic)){
+                    if(!automatic||value==threadId||prior.ValueKind!=JsonValueKind.Object||!prior.TryGetProperty(value,out var expected)||
+                       string.IsNullOrEmpty(expected.GetString())||thread.GetProperty("id").GetString()!=value)
+                        throw new InvalidDataException("Jiný chat běží nebo čeká na zásah.");
+                    var recent=await ResultAsync("thread/turns/list",new{threadId=value,limit=1,sortDirection="desc",itemsView="notLoaded"},cancellation);
+                    if(recent.GetProperty("data")[0].GetProperty("id").GetString()!=expected.GetString())
+                        throw new InvalidDataException("V jiném chatu začala nová práce.");
+                }
                 if (thread.TryGetProperty("ephemeral", out var ephemeral) && ephemeral.ValueKind == JsonValueKind.True)
                 {
                     if (value == threadId) throw new InvalidDataException("Dočasný chat nelze převést mezi účty.");
@@ -242,6 +249,7 @@ internal sealed class Relay(Process native, string home) : IDisposable
                         if (method == "monitor/start-turn")
                         {
                             if (parameters.GetProperty("expectedOwner").GetString() != owner) throw new InvalidDataException("Vlastník chatu se změnil.");
+                            parameters.TryGetProperty("priorTurns",out var prior);
                             var automatic = parameters.TryGetProperty("automatic",out var mode) && mode.ValueKind==JsonValueKind.True;
                             var expectedTurnId = parameters.GetProperty("expectedTurnId").GetString();
                             parameters = parameters.GetProperty("request").Clone();
@@ -252,7 +260,7 @@ internal sealed class Relay(Process native, string home) : IDisposable
                             {
                                 var threadId = parameters.GetProperty("threadId").GetString()!;
                                 var messageId = parameters.GetProperty("clientUserMessageId").GetString()!;
-                                await PreflightAsync(threadId, expectedTurnId, automatic, stop.Token);
+                                await PreflightAsync(threadId, expectedTurnId, automatic, prior, stop.Token);
                                 if (!sentMessages.TryAdd(threadId + ":" + messageId, 0)) throw new InvalidDataException("Toto pokračování již bylo odesláno; ověřte jeho výsledek.");
                                 response = await RequestAsync("turn/start", parameters, stop.Token, () => { locked = false; dispatch.Release(); });
                             }
