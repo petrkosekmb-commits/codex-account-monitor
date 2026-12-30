@@ -1,3 +1,9 @@
+## Account Monitor 0.4.5
+
+Monitor při souběhu počká na doběhnutí aktivních úloh a před přepnutím znovu ověří každý chat přerušený limitem. Po restartu ověří připravenost skupiny a uloží potvrzení pro jednotlivé chaty. Běh jiného chatu sám o sobě neruší už doložené pokračování. Při nejasném výsledku se zpráva neopakuje.
+
+Reset přechodu umožňuje ukončit i neaktivní obnovu bez nové zprávy a bez změny účtu. Při krátkém zablokování souboru se stavem monitor zopakuje zápis. Před odesláním vždy kontroluje aktuální účet a dostupnost cíle. Automatické kontroly nečerpají uložené resety limitu.
+
 ## Account Monitor 0.4.3
 
 Pokud monitor na stejném účtu zaznamená přechod více rozpracovaných úloh do chyby vyčerpání limitu, uloží jejich identifikátory a původní tahy do jednoho plánu. Spuštění dalšího chatu nebo změna původního tahu před zavřením přechod zastaví. Po jednom přepnutí se každému vybranému chatu předává samostatné pokračování. Úspěch vyžaduje potvrzení všech zpráv. Při neúplném potvrzení se zprávy automaticky neopakují. Čekající dotazy a jiné chyby se do skupiny nezahrnují.

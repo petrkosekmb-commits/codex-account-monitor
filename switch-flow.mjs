@@ -9,6 +9,12 @@ export function receiptMatches(thread,receipt){
     thread.lastTurnId!==receipt.original &&
     (receipt.turn ? receipt.turn===thread.lastTurnId : receipt.message===thread.lastMessageId);
 }
+// A sibling may have started after delivery. Ignore it only for read-only
+// confirmation when both independent identifiers and the destination match.
+function exactDelivery(thread,receipt){
+  return !!receipt?.planId&&!!receipt.turn&&receiptMatches(thread,receipt)&&
+    thread.lastMessageId===receipt.message;
+}
 export function recoverConfirmation(state,view,now=Date.now()){
   const last=state.lastSwitch,proof=last?.receipt;
   if(last?.batch||!proof?.planId||view?.pending||!view?.desktop||!view.ready||last.status==='complete'||
@@ -16,7 +22,9 @@ export function recoverConfirmation(state,view,now=Date.now()){
   const target=state.slots.find(s=>s.id===last.id);
   if(!target||!view.accounts?.some(a=>a.current&&a.email?.toLowerCase()===target.email.toLowerCase()))return false;
   const t=view.threads?.find(t=>t.id===last.threadId);
-  if(!receiptMatches(t,proof)||view.threads.some(x=>x.waiting?(!last.automatic||!x.id||x.id===last.threadId):x!==t&&(x.status==='active'||x.lastTurnStatus==='inProgress')))return false;
+  if(last.planId&&proof.planId!==last.planId)return false;
+  const exact=last.automatic&&last.planId===proof.planId&&exactDelivery(t,proof);
+  if(!receiptMatches(t,proof)||view.threads.some(x=>x.waiting?(!last.automatic||!x.id||x.id===last.threadId):!exact&&x!==t&&(x.status==='active'||x.lastTurnStatus==='inProgress')))return false;
   const done=t.status==='idle'&&t.lastTurnStatus==='completed';
   const running=t.status==='active'&&t.lastTurnStatus==='inProgress'&&now-last.requestedAt>=90000;
   if(!done&&!running)return false;
@@ -30,7 +38,9 @@ export async function verifyContinuation({view,threadId,automatic=false,request,
   const inspect=()=>{
     assertAccount(view,expectedEmail);
     if(view.threads?.some(t=>t.waiting&&(!automatic||!t.id||t.id===threadId)))throw failure('approval_pending','Účet se změnil, ale Codex čeká na schválení nebo odpověď. Dokonči požadavek v chatu.');
-    if(view.threads?.some(t=>!t.waiting&&(t.status==='active'||t.lastTurnStatus==='inProgress')&&t.id!==threadId))
+    const matched=automatic&&expectedEmail&&!view.pending&&receipt?.original===beforeTurnId&&
+      exactDelivery(view.threads?.find(t=>t.id===threadId),receipt);
+    if(!matched&&view.threads?.some(t=>!t.waiting&&(t.status==='active'||t.lastTurnStatus==='inProgress')&&t.id!==threadId))
       throw failure('multiple_active_chats','Po přepnutí je současně rozpracovaný další chat. Pokračování nebylo potvrzené.');
     return view.threads?.find(t=>t.id===threadId);
   };
@@ -68,7 +78,7 @@ export async function verifyContinuation({view,threadId,automatic=false,request,
 }
 
 export async function runSwitch({state,id,threadId,resume,batch,automatic=false,accountOnly=false,request,apply,save,now=Date.now,wait,beforeTurnId,expectedEmail,expectedPlan,requireReceipt=false}){
-  const previous=state.lastSwitch;
+  const previous=state.lastSwitch,previousHistory=state.switchHistory;
   // A rejected resume may not produce a single helper progress event. Keep the
   // original checkpoint, including the source and receipt, through that gap.
   const samePlan=resume&&expectedPlan&&previous?.planId===expectedPlan&&previous.id===id&&
@@ -79,8 +89,14 @@ export async function runSwitch({state,id,threadId,resume,batch,automatic=false,
     state.lastSwitch={...previous,status:'requested',resumedAt:now()};
     delete state.lastSwitch.error;delete state.lastSwitch.errorCode;
   }else state.lastSwitch={id,threadId,automatic,...(batch?{batch}:{}),sourceId:state.slots?.find(s=>s.email.toLowerCase()===state.activeEmail?.toLowerCase())?.id,requestedAt:now(),status:'requested',phase:'Preparing',accountStatus:'unconfirmed',continuationStatus:'unconfirmed'};
+  try{await save();}
+  catch(error){
+    state.lastSwitch=previous;
+    state.switchHistory=previousHistory;
+    if(automatic)return {ok:false,code:'not_dispatched'};
+    throw error;
+  }
   try{
-    await save();
     const result=await request(resume?'resume':'switch',threadId);
     apply(result);assertAccount(result,expectedEmail);
     if(accountOnly){
@@ -101,7 +117,7 @@ export async function runSwitch({state,id,threadId,resume,batch,automatic=false,
       return {ok:true};
     }
     if(requireReceipt&&(!receipt?.planId||!receipt.original||!receipt.message||receipt.original!==beforeTurnId||
-        (expectedPlan&&expectedPlan!==receipt.planId)||result.pending))
+        (expectedPlan&&expectedPlan!==receipt.planId)||(state.lastSwitch.planId&&state.lastSwitch.planId!==receipt.planId)||result.pending))
       throw failure('receipt_missing','Chybí potvrzení původního přechodu. Ověř stav chatu.');
     state.lastSwitch={...state.lastSwitch,receipt,phase:'VerifyingContinuation',accountStatus:expectedEmail?'confirmed':'unconfirmed'};await save();
     const confirmation=await verifyContinuation({view:result,threadId,automatic,request,apply,wait,beforeTurnId,expectedEmail,receipt});
@@ -150,6 +166,9 @@ export function finishAccountLaunch(state,view){
 // and verifies the current source/target again under its operation lock.
 export function canResetLaunch(view){
   const p=view?.pending,c=p?.chats?.[0];
+  if(view?.ready&&!view.switching&&p?.id&&p.accountApplied===true&&
+     (p.phase==='Resuming'||(p.phase==='Launching'&&p.chats?.length>1)))
+    return Array.isArray(p.chats)&&p.chats.every(x=>!!(x?.id&&x.originalTurnId&&x.continueMessageId));
   return !!(view?.ready&&!view.switching&&p?.id&&p.accountApplied===true&&p.phase==='Launching'&&
     Array.isArray(p.chats)&&(!p.chats.length||(p.chats.length===1&&c?.state==='Pending'&&
     c.id&&c.originalTurnId&&c.continueMessageId)));
@@ -159,14 +178,14 @@ export async function resetLaunch(state,view,request,save,expectedPlan){
   const p=view.pending,c=p.chats[0],last=state.lastSwitch;
   const target=state.slots.find(s=>s.email&&s.email.toLowerCase()===p.targetEmail?.toLowerCase());
   if(!target)return null;
-  const result=await request('reset-launch',{expectedPlan,threadId:c?.id??null,
+  const result=await request('reset-launch',{expectedPlan,...(p.phase==='Resuming'||p.chats.length>1?{abandon:true}:{}),threadId:c?.id??null,
     original:c?.originalTurnId??null,message:c?.continueMessageId??null});
   if(!result?.ready||result.pending||result.receipt?.planId!==expectedPlan||
       result.receipt.action!=='reset-launch'||typeof result.receipt.target!=='boolean')
     throw Error('Reset přechodu není potvrzený. Obnov přehled.');
   if(last)state.switchHistory=[...(state.switchHistory??[]),{...last}].slice(-20);
   state.lastSwitch={planId:expectedPlan,id:target.id,requestedAt:Date.now(),phase:'Finished',status:'reset',
-    accountStatus:result.receipt.target?'confirmed':'source_confirmed',continuationStatus:c?'skipped':'not_requested'};
+    accountStatus:result.receipt.target?'confirmed':'source_confirmed',continuationStatus:p.phase==='Resuming'?'unconfirmed':c?'skipped':'not_requested'};
   if(state.automation){
     state.automation.waitingContinuation=null;state.automation.retry=null;
     if(!state.automation.enabled){

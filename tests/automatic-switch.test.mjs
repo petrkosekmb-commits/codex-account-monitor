@@ -359,3 +359,94 @@ test('partial group receipt never confirms a batch',async()=>{
  request:async()=>({ready:true,desktop:true,accounts:[{email,current:true}],receipt:{planId:'p',items:[{threadId:'a',original:'x',message:'m',turn:'n',state:'Resumed'}]}})});
  assert.equal(result.ok,false);assert.equal(result.code,'receipt_missing');
 });
+
+import {commitState,createStateWriter} from '../state-writer.mjs';
+import * as disk from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join as fileJoin} from 'node:path';
+test('sharing denial retries rename within queue; permanent failure keeps previous snapshot',async()=>{
+ const folder=await disk.mkdtemp(fileJoin(tmpdir(),'monitor-writer-'));
+ const path=fileJoin(folder,'data'),tmp=fileJoin(folder,'temp');
+ try{
+  await disk.writeFile(path,'original');
+  let n=0;const order=[];
+  const save=createStateWriter(value=>commitState(tmp,path,value,async(a,b)=>{
+   order.push(await disk.readFile(a,'utf8'));
+   if(n++<2)throw Object.assign(Error(),{code:'EPERM'});
+   await disk.rename(a,b);
+  },async()=>{}));
+  await Promise.all([save('A'),save('B')]);assert.deepEqual(order,['A','A','A','B']);
+  let failed=0;
+  await assert.rejects(commitState(tmp,path,'C',async()=>{failed++;throw Object.assign(Error(),{code:'EBUSY'})},async()=>{}),{code:'EBUSY'});
+  assert.equal(failed,8);assert.equal(await disk.readFile(path,'utf8'),'B');
+  assert.deepEqual(await disk.readdir(folder),['data']);
+ }finally{await disk.rm(folder,{recursive:true,force:true})}
+});
+test('failed reservation does not mark a never sent attempt; next cycle dispatches once',async()=>{
+ const x=setup(),save=x.options.save;
+ x.options.save=async()=>{throw Object.assign(Error(),{code:'EPERM'})};
+ await assert.rejects(automaticSwitch(x.options),{code:'EPERM'});
+ assert.equal(x.calls.length,0);assert.equal(Object.keys(x.state.automation.attempts).length,0);
+ x.options.save=save;await automaticSwitch(x.options);await automaticSwitch(x.options);
+ assert.equal(x.calls.length,1);
+});
+test('second failed save does not send and restores the previous outcome',async()=>{
+ const x=setup(),original={status:'complete'};
+ x.state.lastSwitch=original;
+ const result=await runSwitch({state:x.state,id:2,threadId:'chat',automatic:true,request:assert.fail,apply:assert.fail,save:async()=>{throw Error('locked')}});
+ assert.equal(result.code,'not_dispatched');assert.equal(x.state.lastSwitch,original);
+});
+test('unidentified account during discovery does not lose the saved queue',async()=>{
+ const x=waitingSetup();await automaticSwitch(x.options);const queued=structuredClone(x.state.automation.waitingContinuation);
+ x.state.activeEmail=null;later(x,1);await automaticSwitch(x.options);
+ assert.deepEqual(x.state.automation.waitingContinuation,queued);assert.equal(x.calls.length,0);
+ x.state.activeEmail=x.state.slots[0].email;later(x,40);x.state.slots[2].snapshot.limits.windows[0].used=10;
+ await automaticSwitch(x.options);assert.equal(x.calls.length,1);
+});
+
+test('two quota failures and a third active cannot select the active sibling',async()=>{
+ for(const phase of ['notLoaded','systemError','idle']){
+  const x=setup();x.options.allowedIds=[1,2];x.state.slots[0].snapshot.limits.windows[0].used=75;
+  const turns=['one','two','three'].map(id=>({id,status:'active',lastTurnStatus:'inProgress',lastTurnId:'old'+id,lastTurnStartedAtMs:now-600000}));
+  x.switcher.threads=turns;await automaticSwitch(x.options);
+  x.state.slots[0].snapshot.limits.windows[0].used=100;later(x,1);
+  const fail=(t,status)=>Object.assign(t,{status,lastTurnStatus:'failed',lastTurnErrorCode:'usageLimitExceeded',lastTurnCompletedAtMs:x.options.now-1000});
+  fail(turns[0],phase);fail(turns[1],phase);
+  await automaticSwitch(x.options);assert.deepEqual(x.calls,[]);
+  later(x,2);fail(turns[2],'idle');
+  const receipts=[];
+  x.options.switchAccount=async(id,t,resume,old,email,batch)=>{receipts.push(batch);x.state.lastSwitch={status:'complete'}};
+  await automaticSwitch(x.options);await automaticSwitch(x.options);
+  assert.deepEqual(receipts,[{one:'oldone',two:'oldtwo',three:'oldthree'}]);
+ }
+});
+test('a later sibling cannot invalidate an exact automatic receipt, but weaker evidence is rejected',async()=>{
+ for(const mode of ['exact','wrong-message','wrong-turn','manual']){
+  const state={slots:[{id:2,email:'dest'}]};
+  const initial={planId:'p',original:'old',message:'msg',turn:'next'};
+  const result=await runSwitch({state,id:2,threadId:'a',automatic:mode!=='manual',beforeTurnId:'old',expectedEmail:'dest',save:async()=>{},apply:()=>{},wait:async()=>{},requireReceipt:true,
+   request:async()=>({accounts:[{email:'dest',current:true}],receipt:initial,threads:[
+    {id:'a',status:'idle',lastTurnStatus:'completed',lastTurnId:mode==='wrong-turn'?'other':'next',lastMessageId:mode==='wrong-message'?'bad':'msg'},
+    {id:'b',status:'active',lastTurnStatus:'inProgress'}]})});
+  assert.equal(result.ok,mode==='exact');
+ }
+});
+
+for(const mode of ['exact','old','wrong','no-source','unknown-end','not-exhausted'])test('2 to 1 short turn during sample interval '+mode,async()=>{
+ const x=setup();x.options.allowedIds=[1,2];x.state.activeEmail=x.state.slots[1].email;
+ x.state.slots[0].snapshot.limits.windows[0].used=25;
+ const main={id:'a',lastTurnId:'one',status:'active',lastTurnStatus:'inProgress',lastTurnStartedAtMs:now-60000};
+ const brief={id:'b',lastTurnId:'previous',status:'idle',lastTurnStatus:'completed',lastTurnStartedAtMs:now-120000};
+ x.switcher.threads=[main,brief];await automaticSwitch(x.options);later(x,1);
+ x.state.slots[1].snapshot.limits.windows[0].used=mode==='not-exhausted'?50:100;
+ if(mode==='no-source')x.state.automation.observedTurns.b.sourceId=1;
+ Object.assign(main,{status:'systemError',lastTurnStatus:'failed',lastTurnErrorCode:'usageLimitExceeded',lastTurnCompletedAtMs:now+54000});
+ Object.assign(brief,{lastTurnId:'two',lastTurnStartedAtMs:mode==='old'?now-1000:now+500,
+    lastTurnStatus:'failed',lastTurnErrorCode:mode==='wrong'?'networkError':'usageLimitExceeded',
+    lastTurnCompletedAtMs:mode==='unknown-end'?null:now+50000});
+ const batches=[];
+ x.options.switchAccount=async(id,t,resume,old,email,batch)=>{assert.equal(id,1);batches.push(batch);x.state.lastSwitch={status:'complete'}};
+ await automaticSwitch(x.options);await automaticSwitch(x.options);
+ if(mode==='exact')assert.deepEqual(batches,[{a:'one',b:'two'}]);
+ else assert.equal(batches.some(group=>group?.b),false);
+});

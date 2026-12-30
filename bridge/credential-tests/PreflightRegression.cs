@@ -41,6 +41,25 @@ internal static class PreflightRegression
             throw new Exception("waiting sibling isolation");
         Console.WriteLine("PASS only an automatic switch may isolate a waiting sibling");
         var later=new DesktopThreadState("task","owner","active",false,null,null,"resumed","new","inProgress","manual",now.ToUnixTimeMilliseconds()+1000);
+        foreach(var status in new[]{"idle","systemError","notLoaded"}){
+            var stopped=later with{Status=status,LastTurnStatus="failed",LastTurnErrorCode="usageLimitExceeded"};
+            if(!SwitchPreflight.ExactQuotaFailure(stopped,"new")||
+                SwitchPreflight.ExactQuotaFailure(stopped,"old")||
+                SwitchPreflight.ExactQuotaFailure(stopped with{Waiting=true},"new")||
+                SwitchPreflight.ExactQuotaFailure(stopped with{Status="active"},"new")||
+                SwitchPreflight.ExactQuotaFailure(stopped with{LastTurnErrorCode="other"},"new")||
+                SwitchPreflight.ExactQuotaFailure(stopped with{LastTurnStatus="completed"},"new"))
+                throw new Exception("quota group capture");
+        }
+        Console.WriteLine("PASS quota group capture for three terminal statuses");
+        var owner=later with{Status="idle",LastTurnStatus="failed"};
+        if(!SwitchPreflight.ReadyForBatch(owner,"new")||SwitchPreflight.ReadyForBatch(null,"new")||
+           SwitchPreflight.ReadyForBatch(owner with{Status="notLoaded"},"new")||
+           SwitchPreflight.ReadyForBatch(owner with{Status="systemError"},"new"))
+            throw new Exception("batch owner readiness");
+        foreach(var changed in new[]{later,owner with{Waiting=true},owner with{LastTurnId="another"},owner with{LastTurnStatus="completed"}})
+            Reject(()=>SwitchPreflight.ReadyForBatch(changed,"new"),"změnila");
+        Console.WriteLine("PASS all original owners must be idle before batch delivery");
         bool Retire(DesktopThreadState t,bool skip=false,string account="target",bool connected=true,string? planId=null)
             => SwitchRecovery.CanRetireLaunch(stalled,planId??stalled.Id,account,true,connected,"task","old","unsent",new[]{t},skip);
         if(!Retire(later)||Retire(later with{Waiting=true})||Retire(later with{Id="other"})||
@@ -65,6 +84,10 @@ internal static class PreflightRegression
         }
         stalled.Chats[0].ResumeState=ChatResumeState.Pending;
         stalled.Phase=SwitchPhase.Resuming;
+        if(!SwitchRecovery.CanResetLaunch(stalled,stalled.Id,"target","task","old","unsent",true)
+            || SwitchRecovery.CanResetLaunch(stalled,stalled.Id,"wrong","task","old","unsent",true)
+            || SwitchRecovery.CanResetLaunch(stalled,"wrong","target","task","old","unsent",true))
+            throw new Exception("explicit abandonment guard");
         if(ResetLaunch()||Retire(later)||Retire(later,true))throw new Exception("resuming cannot be discarded");
         Console.WriteLine("PASS retire only exact unsent launch after later work or explicit skip");
         var applying=new AccountSwitchPlan{SourceAccountKey="a",TargetAccountKey="b",Phase=SwitchPhase.Applying};

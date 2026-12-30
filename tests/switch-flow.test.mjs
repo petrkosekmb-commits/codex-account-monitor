@@ -337,7 +337,7 @@ test('reset does not rely on stale lastSwitch or a loaded thread, never retries 
 });
 test('reject stale, active, uncertain and mismatched reset results',async()=>{
  const {state,view}=stalledChat(),before=structuredClone(state);
- for(const change of [v=>v.ready=false,v=>v.switching=true,v=>v.pending.phase='Resuming',
+ for(const change of [v=>v.ready=false,v=>v.switching=true,v=>v.pending.phase='Preparing',
     v=>v.pending.accountApplied=false,v=>v.pending.chats.push({}),v=>v.pending.chats[0].originalTurnId=null,
     ...['Sending','Unconfirmed','Failed'].map(s=>v=>v.pending.chats[0].state=s)]){
    const v=structuredClone(view);change(v);
@@ -346,4 +346,21 @@ test('reject stale, active, uncertain and mismatched reset results',async()=>{
  assert.equal(await resetLaunch(state,view,assert.fail,assert.fail,'other'),null);
  await assert.rejects(resetLaunch(state,view,async()=>({...view,pending:null,receipt:{action:'reset-launch',planId:'other',target:true}}),assert.fail,'plan'));
  assert.deepEqual(state,before);
+});
+
+test('abandon stalled resumption only for identical inactive plan without repeating delivery',async()=>{
+ for(const size of [1,3]){
+ const {state,view}=stalledChat();
+ view.pending.phase='Resuming';view.pending.chats[0].state='Unconfirmed';
+ for(let i=1;i<size;i++)view.pending.chats.push({...view.pending.chats[0],id:'chat'+i,state:'Pending'});
+ const calls=[];
+ const invoke=async(action,args)=>{
+  calls.push(action);assert.equal(args.abandon,true);assert.equal(args.expectedPlan,'plan');
+  return {...view,pending:null,receipt:{action,planId:'plan',target:true}};
+ };
+ for(const v of [{...view,switching:true},{...view,ready:false}])assert.equal(await resetLaunch(state,v,assert.fail,assert.fail,'plan'),null);
+ assert.equal(await resetLaunch(state,view,assert.fail,assert.fail,'other'),null);
+ await resetLaunch(state,view,invoke,async()=>{},'plan');
+ assert.deepEqual(calls,['reset-launch']);assert.equal(state.lastSwitch.continuationStatus,'unconfirmed');
+ }
 });

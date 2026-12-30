@@ -29,10 +29,11 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
     setWaiting(null);
     return pause(allowedIds.length<2?'Zkontroluj nastavení účtů pro automatické přepínání.':'Aktivní účet je mimo automatické přepínání.');
   }
+  if(!source)return pause('Právě používaný účet se nepodařilo určit.');
   const previous=auto.observedTurns??{};
   // Discovery gaps must not erase the in-progress turn needed to date a failure.
   const retained=Object.fromEntries(Object.entries(previous).filter(([,turn])=>
-    Number.isFinite(turn.seenAt)&&now-turn.seenAt<24*60*60*1000));
+    Number.isFinite(turn?.seenAt)&&now-turn.seenAt<24*60*60*1000));
   auto.observedTurns={...retained,...Object.fromEntries((switcher.threads??[]).map(t=>{
     const old=previous[t.id];
     const same=!!old&&old.turnId===t.lastTurnId;
@@ -47,37 +48,53 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
       t.lastTurnCompletedAtMs>=old.seenAt-1000&&t.lastTurnCompletedAtMs<=now+1000;
     const knownExhaustion=t.lastTurnCompletedAtMs==null&&sameSource&&old.status==='inProgress'&&
       now>=old.seenAt&&now-old.seenAt<=120000&&availability(source,now).status==='exhausted'&&!source.error;
-    const quotaFailedAt=quotaFailure&&sameSource?(recentTransition||knownExhaustion?now:old.quotaFailedAt??null):null;
+    // A short turn can start and fail between two observations of the same
+    // chat. Require both timestamps and a fresh independent quota snapshot.
+    const shortFailure=quotaFailure&&!same&&old?.sourceId===source.id&&old.status==='completed'&&
+      !!old.turnId&&!!t.lastTurnId&&Number.isFinite(old.seenAt)&&now-old.seenAt<=120000&&
+      Number.isFinite(t.lastTurnStartedAtMs)&&Number.isFinite(t.lastTurnCompletedAtMs)&&
+      t.lastTurnStartedAtMs>old.seenAt&&t.lastTurnCompletedAtMs>=t.lastTurnStartedAtMs&&
+      t.lastTurnCompletedAtMs<=now&&!source.error&&availability(source,now).status==='exhausted'&&
+      source.snapshot.checkedAt>=t.lastTurnCompletedAtMs;
+    const quotaFailedAt=shortFailure?now:quotaFailure&&sameSource?(recentTransition||knownExhaustion?now:old.quotaFailedAt??null):null;
     return [t.id,{turnId:t.lastTurnId,status:t.lastTurnStatus,failedAt,seenAt:now,sourceId:source?.id??null,quotaFailedAt}];
   }))};
   if(JSON.stringify(previous)!==JSON.stringify(auto.observedTurns))changed=true;
   if(auto.waitingContinuation&&auto.waitingContinuation.sourceId!==source?.id)setWaiting(null);
-  if(!source)return pause('Právě používaný účet se nepodařilo určit.');
+
   const sourceStatus=availability(source,now).status;
   for(const [id,turn] of Object.entries(auto.observedTurns)){
     if(!Number.isFinite(turn.quotaFailedAt))continue;
     const recovered=sourceStatus==='available'&&!source.error&&source.snapshot.checkedAt>turn.quotaFailedAt;
-    const superseded=work.some(t=>t.id!==id&&t.lastTurnStartedAtMs>turn.quotaFailedAt);
+    const superseded=work.some(t=>t.id!==id&&t.lastTurnStartedAtMs>turn.quotaFailedAt&&
+      !Number.isFinite(auto.observedTurns[t.id]?.quotaFailedAt));
     if(recovered||superseded){turn.quotaFailedAt=null;changed=true;}
   }
   const already=t=>Object.values(auto.attempts??{}).some(a=>a.sourceId===source.id&&
     ((a.threadId===t.id&&a.turnId===t.lastTurnId)||a.batch?.[t.id]===t.lastTurnId));
-  const quota=t=>!t.waiting&&t.status==='idle'&&t.lastTurnStatus==='failed'&&
+  const quota=t=>!t.waiting&&['idle','systemError','notLoaded'].includes(t.status)&&t.lastTurnStatus==='failed'&&
     t.lastTurnErrorCode==='usageLimitExceeded'&&t.id&&t.lastTurnId;
-  const affected=work.filter(t=>{
-    const seen=auto.observedTurns[t.id];
-    return quota(t)&&seen?.sourceId===source.id&&Number.isFinite(seen.quotaFailedAt)&&
-      now>=seen.quotaFailedAt&&now-seen.quotaFailedAt<86400000&&!already(t);
-  });
+  // A terminal quota failure may have a non-idle desktop status. Never fall
+  // back to a lone still-running sibling while those turns are settling.
+  const interrupted=Object.entries(auto.observedTurns).filter(([id,seen])=>
+    id&&seen?.turnId&&seen.sourceId===source.id&&Number.isFinite(seen.quotaFailedAt)&&
+    now>=seen.quotaFailedAt&&now-seen.quotaFailedAt<86400000&&
+    !already({id,lastTurnId:seen.turnId}));
+  const affected=interrupted.map(([id,seen])=>work.find(t=>t.id===id&&t.lastTurnId===seen.turnId));
+  if(affected.some(t=>!t||!quota(t)))
+    return pause('Čekám na ověření všech chatů přerušených limitem.');
+  if(affected.length&&work.some(t=>t.status==='active'||t.lastTurnStatus==='inProgress'))
+    return pause('Více chatů je rozpracovaných. Přepnutí by přerušilo další práci; nejdřív ji dokonči.');
   const held=auto.waitingContinuation?.batch;
-  const group=held??(affected.length>1?Object.fromEntries(affected.map(t=>[t.id,t.lastTurnId])):null);
-  const sameGroup=()=>Object.entries(group??{}).every(([id,turn])=>switcher.threads.some(t=>quota(t)&&t.id===id&&t.lastTurnId===turn));
+  const group=held?{...held,...Object.fromEntries(affected.filter(t=>!Object.hasOwn(held,t.id)).map(t=>[t.id,t.lastTurnId]))}:(affected.length>1?Object.fromEntries(affected.map(t=>[t.id,t.lastTurnId])):null);
+  const sameGroup=()=>Object.entries(group??{}).every(([id,turn])=>(switcher.threads??[]).some(t=>quota(t)&&t.id===id&&t.lastTurnId===turn));
   if(group&&!sameGroup()){
-    if(switcher.threads.some(t=>Object.hasOwn(group,t.id)&&(t.lastTurnId!==group[t.id]||t.lastTurnStatus==='completed')))setWaiting(null);
+    if((switcher.threads??[]).some(t=>Object.hasOwn(group,t.id)&&(t.lastTurnId!==group[t.id]||t.lastTurnStatus==='completed')))setWaiting(null);
     return pause('Čekám na ověření všech chatů přerušených limitem.');
   }
   const first=auto.waitingContinuation?.threadId??affected[0]?.id;
-  const resolved=group&&Object.hasOwn(group,first)?{thread:work.find(t=>t.id===first)}:currentChat(work,auto.observedTurns);
+  const resolved=group&&Object.hasOwn(group,first)?{thread:work.find(t=>t.id===first)}:
+    affected.length===1&&!auto.waitingContinuation?{thread:affected[0]}:currentChat(work,auto.observedTurns);
   if(group&&(!resolved.thread||!Object.hasOwn(group,resolved.thread.id)))return pause('Výběr chatů se změnil.');
   const witnessed=resolved.thread&&auto.observedTurns[resolved.thread.id];
   const directFailure=resolved.thread?.lastTurnStatus==='failed'&&resolved.thread.lastTurnErrorCode==='usageLimitExceeded'&&
@@ -140,11 +157,19 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
   if(!target&&state.slots.some(s=>allowedIds.includes(s.id)&&s.connected&&!s.error&&!s.requiresReauthentication&&availability(s,now).status==='exhausted'&&weeklyLimitExhausted(s)&&s.snapshot?.limits.resetCredits>0))return pause('Žádný účet nemá ověřený volný limit. Chcete použít uložený reset? Potvrďte jej na kartě vybraného účtu.');
   if(!target)return pause(auto.waitingContinuation?'Čekající chat je uložený. Jakmile bude dostupný ověřený volný účet, automatika naváže.':'Žádný připojený účet nemá ověřený volný zahrnutý limit.');
   const attempt={...(group?{batch:group}:{}),at:now,sourceId:source.id,targetId:target.id,threadId:selected.id,turnId:selected.lastTurnId??null};
+  const reservedQueue=auto.waitingContinuation;
   auto.attempts[attemptKey]=attempt;auto.status='switching';auto.message='Přepínám na účet '+target.id+'.';
   setWaiting(null);
   // Persist before any side effect. A restart or unknown result must not resend it.
-  recordAutomationDecision(state,switcher,auto.message,now);
-  await save();
+  try{
+    recordAutomationDecision(state,switcher,auto.message,now);
+    await save();
+  }catch(e){
+    // No dispatch is possible before this save completes.
+    if(auto.attempts[attemptKey]===attempt)delete auto.attempts[attemptKey];
+    if(state.automation===auto&&auto.enabled){auto.status='waiting';setWaiting(reservedQueue);}
+    throw e;
+  }
   // Disabling or replacing automation during persistence must cancel the
   // unsent operation. Its reserved attempt is safe to release before dispatch.
   if(!sameGroup()||!switcher.threads.some(t=>t.id===selected.id&&!t.waiting&&t.lastTurnId===turnIdentity)||
@@ -164,6 +189,7 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
   }catch(error){
     if(error.code==='not_dispatched'){
       delete auto.attempts[attemptKey];
+      if(state.automation===auto&&auto.enabled&&!auto.waitingContinuation)setWaiting(reservedQueue);
       const count=auto.retry?.turnId===turnIdentity?auto.retry.count+1:1;
       auto.retry={turnId:turnIdentity,count,after:now+Math.min(300000,30000*2**Math.min(count-1,4))};
       changed=true;

@@ -3,14 +3,18 @@ internal static class SwitchRecovery
 {
     // Manual abandonment only. No desktop receipt or delivery is inferred.
     internal static bool CanResetLaunch(AccountSwitchPlan? plan,string? expectedId,string? current,
-        string? threadId,string? original,string? message)
+        string? threadId,string? original,string? message,bool abandon=false)
     {
-        if(plan==null||!plan.AccountApplied||plan.Phase!=SwitchPhase.Launching||
+        if(plan==null||!plan.AccountApplied||(plan.Phase!=SwitchPhase.Launching&&!(abandon&&plan.Phase==SwitchPhase.Resuming))||
            !Guid.TryParse(expectedId,out var key)||key==Guid.Empty||expectedId!=plan.Id||
            string.IsNullOrEmpty(current)||string.IsNullOrEmpty(plan.SourceAccountKey)||
            string.IsNullOrEmpty(plan.TargetAccountKey)||plan.SourceAccountKey==plan.TargetAccountKey||
            (current!=plan.SourceAccountKey&&current!=plan.TargetAccountKey))return false;
         if(plan.Chats.Count==0)return threadId==null&&original==null&&message==null;
+        if(abandon && (plan.Phase==SwitchPhase.Resuming||plan.Chats.Count>1))
+            return plan.Chats[0].Id==threadId && !string.IsNullOrEmpty(threadId)
+                && plan.Chats[0].OriginalTurnId==original && !string.IsNullOrEmpty(original)
+                && plan.Chats[0].ContinueMessageId==message && !string.IsNullOrEmpty(message);
         if(plan.Chats.Count!=1)return false;
         var chat=plan.Chats[0];
         return chat.ResumeState==ChatResumeState.Pending &&

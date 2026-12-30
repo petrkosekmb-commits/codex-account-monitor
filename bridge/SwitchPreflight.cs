@@ -7,6 +7,21 @@ internal static class SwitchPreflight
 {
     // A waiting sibling is never selected or sent a response. Re-evaluate the
     // live snapshot at capture, immediately before closing and before sending.
+    // Capture only. Starting a new turn still requires a fresh idle owner.
+    internal static bool ExactQuotaFailure(DesktopThreadState? t,string original)
+        => t!=null && !t.Waiting && t.Status is ("idle" or "systemError" or "notLoaded") &&
+           !string.IsNullOrEmpty(original) && t.LastTurnId==original &&
+           t.LastTurnStatus=="failed" && t.LastTurnErrorCode=="usageLimitExceeded";
+    // True means a fresh owner has loaded the original idle turn. A changed
+    // identity, a pending question or a newly running turn must stop delivery.
+    internal static bool ReadyForBatch(DesktopThreadState? t,string original)
+    {
+        if(t==null)return false;
+        if(t.Waiting||t.Status=="active"||t.LastTurnStatus is "inProgress" or "completed"||
+           (!string.IsNullOrEmpty(t.LastTurnId)&&t.LastTurnId!=original))
+            throw new SwitchPreconditionException("Původní úloha se změnila. Pokračování se neodešle.");
+        return t.Status=="idle"&&!string.IsNullOrEmpty(original)&&t.LastTurnId==original;
+    }
     internal static bool Conflicts(DesktopThreadState t,string? selected,bool automatic)
     {
         if(t.Waiting)return !automatic||string.IsNullOrEmpty(selected)||string.IsNullOrEmpty(t.Id)||t.Id==selected;

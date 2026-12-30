@@ -1,6 +1,6 @@
 import {recordAutomationDecision,publicAutomationHistory} from './automation-history.mjs';
 import http from 'node:http';
-import {createStateWriter} from './state-writer.mjs';
+import {createStateWriter,commitState} from './state-writer.mjs';
 import {loadAccountState} from './account-state.mjs';
 import {readFile,writeFile,mkdir,rename,open,unlink} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
@@ -68,13 +68,14 @@ function startHelper(){
     switcher.listeners.add(m=>{
       if(m.notification==='loginUrl'&&login){login.url=m.url;login.status='waiting';}
       if(m.notification==='switchProgress'&&switching){
-        const receipt=m.planId&&m.message?{planId:m.planId,message:m.message,original:m.original,turn:m.turn}:state.lastSwitch?.receipt;
+        const receipt=m.planId&&Array.isArray(m.items)&&state.lastSwitch?.batch?
+          {planId:m.planId,items:m.items}:m.planId&&m.message?{planId:m.planId,message:m.message,original:m.original,turn:m.turn}:state.lastSwitch?.receipt;
         state.lastSwitch={...state.lastSwitch,phase:m.phase,accountApplied:m.accountApplied,planId:m.planId??state.lastSwitch?.planId,receipt};void save().catch(()=>{});}
     });
   }catch{switcherError='Pomocník přepínání neprošel kontrolou nebo se nespustil.';}
 }
 startHelper();
-const enqueueState=createStateWriter(async copy=>{const tmp=statePath+'.tmp';await writeFile(tmp,copy,{mode:0o600});await rename(tmp,statePath);});
+const enqueueState=createStateWriter(async copy=>{const tmp=statePath+'.'+randomBytes(12).toString('hex')+'.tmp';await commitState(tmp,statePath,copy);});
 function save(){const copy=JSON.stringify({...state,refreshing:false},null,2);saveTail=enqueueState(copy);return saveTail;}
 function profileHome(id){const email=state.slots.find(s=>s.id===id).email.toLowerCase();return join(DATA,'profiles',createHash('sha256').update(email).digest('hex').slice(0,24));}
 async function query(rpc){const {account}=await rpc.request('account/read',{refreshToken:false});if(account?.type!=='chatgpt'||!account.email)throw new Error('Chybí přihlášení účtu ChatGPT.');const raw=await rpc.request('account/rateLimits/read');return {account,raw};}
@@ -178,7 +179,7 @@ function publicView(){const result=view(state);
   result.available=result.available.filter(id=>!disabled(id));
   result.nextExpected=result.slots.filter(s=>s.availability.nextAt).map(s=>({id:s.id,at:s.availability.nextAt})).sort((a,b)=>a.at-b.at)[0]??null;
   result.readiness=readiness(state,{...switcherView,switching,error:switcherError},automaticAccountIds);
-  result.version='0.4.3';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
+  result.version='0.4.5';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
   result.automationHistory=publicAutomationHistory(state.automationHistory);
   result.switcher={installed:!!switcher,ready:!!switcherView?.ready,desktop:!!switcherView?.desktop,error:switcherError,switching,
     threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.switcher.canReset=!switching&&canResetLaunch(switcherView);result.switcher.canSkip=!switching&&unsentLaunch(state,switcherView);result.switcher.newerWork=newerWork(state,switcherView);result.accountOnlyAllowed=!switching&&!switcherView?.pending&&!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
@@ -198,10 +199,12 @@ async function switchAccount(id,threadId,resume=false,expectedTurnId,expectedSou
   const beforeTurnId=resume?switcherView.pending?.chats?.[0]?.originalTurnId:switcherView?.threads?.find(t=>t.id===threadId)?.lastTurnId;
   if(expectedTurnId&&expectedTurnId!==beforeTurnId)throw Object.assign(new Error('Úloha se změnila.'),{code:'not_dispatched'});
   switching=true;busy=true;
+  let notDispatched=false;
   try{
     const result=await runSwitch({state,id,threadId,resume,batch,automatic:!!expectedSourceEmail&&!!expectedTurnId&&!resume,accountOnly:!threadId,save,beforeTurnId,expectedEmail:slot.email,expectedPlan,requireReceipt:true,
       request:(method,selected)=>switcher.request(method,method==='status'?{}:{email:slot.email,threadId:selected,beforeTurnId,expectedPlan,accountOnly:!threadId,expectedSourceEmail,batch},method==='status'?10000:11*60*1000),
       apply:result=>{switcherView=result;applySwitcherView();}});
+    notDispatched=result.code==='not_dispatched';
     if(result.ok)switcherError=null;
     else if(!threadId&&['Applying','Closing'].includes(switcherView?.pending?.phase)){
       await reconcileLaunch();
@@ -209,7 +212,7 @@ async function switchAccount(id,threadId,resume=false,expectedTurnId,expectedSou
     }
     return result;
   }
-  finally{busy=false;switching=false;await save();}
+  finally{busy=false;switching=false;if(!notDispatched)await save();}
 }
 const html=(await readFile(join(ROOT,'index.html'),'utf8')).replace('__MONITOR_KEY__',key);
 let origin;
@@ -404,7 +407,16 @@ const automaticTimer=setInterval(async()=>{
     await refresh(false);
     if(switcherError||hadPlan&&!switcherView?.pending)return;
     await automaticSwitch({state,switcher:{...switcherView,switching},save,switchAccount,allowedIds:automaticAccountIds});
-  }catch{state.automation.enabled=false;state.automation.status='error';state.automation.message='Kontrola automatiky selhala; stav ověř ručně.';recordAutomationDecision(state,switcherView,state.automation.message);await save().catch(()=>{});}
+  }catch(error){
+    const auto=state.automation;
+    const site=String(error?.stack??'').split('\n').slice(1).map(line=>line.match(/([a-zA-Z0-9_-]+\.mjs:\d+:\d+)/)?.[1]).find(Boolean);
+    const kind=['TypeError','RangeError','SyntaxError','ReferenceError'].includes(error?.name)?error.name:'Error';
+    auto.lastCheckFailure={at:Date.now(),kind,site:site??'monitor',code:/^(EACCES|EPERM|EBUSY|ENOENT|ENOSPC|ETIMEDOUT|ECONNRESET)$/.test(error?.code)?error.code:null};
+    auto.status=auto.enabled?'waiting':'off';
+    auto.message='Kontrola neprošla ('+kind+', '+(site??'monitor')+'). '+(auto.enabled?'Zkusím ji znovu při další kontrole.':'Automatika je vypnutá.');
+    try{recordAutomationDecision(state,switcherView,auto.message);}catch{}
+    await save().catch(()=>{});
+  }
   finally{autoBusy=false;}
 },30000);
 let checking=false,misses=0;
