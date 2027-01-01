@@ -364,3 +364,52 @@ test('abandon stalled resumption only for identical inactive plan without repeat
  assert.deepEqual(calls,['reset-launch']);assert.equal(state.lastSwitch.continuationStatus,'unconfirmed');
  }
 });
+
+import {delayedLaunch} from '../switch-flow.mjs';
+function lateFixture(group=false){
+  const one={id:'a',originalTurnId:'old',continueMessageId:'msg',state:'Pending'};
+  const two={...one,id:'b',originalTurnId:'old2',continueMessageId:'msg2'};
+  const pending={id:'plan',phase:'Launching',accountApplied:true,targetEmail:'target',chats:group?[two,one]:[one]};
+  const view={ready:true,desktop:true,accounts:[{email:'target',current:true}],pending,threads:[]};
+  const receipt=group?{planId:'plan',items:[]}:{planId:'plan',original:'old',message:'msg'};
+  const lastSwitch={planId:'plan',requestedAt:1000,recoverUntil:901000,id:1,sourceId:2,threadId:'a',automatic:true,
+    phase:'Launching',accountApplied:true,receipt,status:'error',errorCode:'TimeoutException',...(group?{batch:{a:'old',b:'old2'}}:{})};
+  const state={lastSwitch,automation:{enabled:true},slots:[{id:1,email:'target'}]};
+  return {state,view,lastSwitch,pending,receipt};
+}
+test('late desktop after nine minutes can only resume a matching unsent launch',()=>{
+ for(const group of [false,true]){
+   const x=lateFixture(group);
+   assert.equal(delayedLaunch(x.state,x.view,541000).planId,'plan');
+   assert.equal(delayedLaunch(x.state,x.view,901000),null);
+   for(const mutate of [
+     a=>a.lastSwitch.resumedAt=6000,a=>a.lastSwitch.recoveryCancelled=true,a=>a.state.automation.enabled=false,
+     a=>a.view.desktop=false,a=>a.view.desktopConflict=true,a=>a.view.accounts[0].current=false,
+     a=>a.pending.targetEmail='other',a=>a.pending.id='new',a=>a.receipt.turn='delivered',
+     a=>a.pending.chats[0].state='Sending',a=>a.pending.chats[0].state='Unconfirmed',
+     a=>a.pending.chats[0].originalTurnId='other',a=>a.lastSwitch.recoverUntil=undefined,
+     a=>a.view.threads=[{id:'a',lastTurnId:'other'}],a=>a.view.threads=[{id:'a',waiting:true}]
+   ]){const y=lateFixture(group);mutate(y);assert.equal(delayedLaunch(y.state,y.view,541000),null);}
+ }
+});
+test('timeout persists bounded intent, then a late recovery claims the same plan before a single dispatch',async()=>{
+ for(const group of [false,true]){
+  const {state,view,lastSwitch}=lateFixture(group);
+  const batch=lastSwitch.batch;
+  delete state.lastSwitch;
+  let time=1000,calls=0,saved;
+  const opts={state,id:1,threadId:'a',batch,automatic:true,now:()=>time,beforeTurnId:'old',expectedEmail:'target',
+    requireReceipt:true,save:async()=>{saved=structuredClone(state);},apply:()=>{},request:async method=>{
+      if(method==='status')return view;
+      if(method==='switch'){state.lastSwitch={...lastSwitch};delete state.lastSwitch.recoverUntil;}
+      else {assert.equal(method,'resume');assert.equal(saved.lastSwitch.resumedAt,time);calls++;}
+      throw Object.assign(new Error('timeout'),{code:'TimeoutException'});
+    }};
+  await runSwitch(opts);
+  time+=540000;
+  assert.equal(delayedLaunch(saved,view,time).planId,'plan');
+  await runSwitch({...opts,resume:true,expectedPlan:'plan'});
+  assert.equal(calls,1);assert.equal(delayedLaunch(saved,view,time),null);
+  assert.equal(saved.lastSwitch.sourceId,2);assert.equal(saved.lastSwitch.requestedAt,1000);
+ }
+});

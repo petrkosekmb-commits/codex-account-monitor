@@ -83,7 +83,10 @@ export async function runSwitch({state,id,threadId,resume,batch,automatic=false,
   // original checkpoint, including the source and receipt, through that gap.
   const samePlan=resume&&expectedPlan&&previous?.planId===expectedPlan&&previous.id===id&&
     previous.threadId===threadId&&previous.phase==='Launching'&&previous.accountApplied&&
-    (!threadId||(previous.receipt?.planId===expectedPlan&&previous.receipt.original===beforeTurnId&&!previous.receipt.turn));
+    (!threadId||(batch&&previous.batch&&previous.receipt?.planId===expectedPlan&&
+       Array.isArray(previous.receipt.items)&&previous.receipt.items.length===0&&
+       Object.keys(batch).length===Object.keys(previous.batch).length&&Object.keys(batch).every(k=>batch[k]===previous.batch[k]))||
+       (previous.receipt?.planId===expectedPlan&&previous.receipt.original===beforeTurnId&&!previous.receipt.turn));
   if(previous&&!samePlan)state.switchHistory=[...(state.switchHistory??[]),{...state.lastSwitch}].slice(-20);
   if(samePlan){
     state.lastSwitch={...previous,status:'requested',resumedAt:now()};
@@ -126,6 +129,12 @@ export async function runSwitch({state,id,threadId,resume,batch,automatic=false,
   }catch(error){
     state.lastSwitch={...state.lastSwitch,status:'error',error:error.message,errorCode:error.code??'switch_unconfirmed',continuationStatus:error.code==='continuation_failed'?'failed':error.code==='approval_pending'?'waiting':'unconfirmed'};
     if(error.code==='account_unconfirmed')state.lastSwitch.accountStatus='unconfirmed';
+    const failed=state.lastSwitch;
+    // Only a new launch timeout can arm one delayed attempt. Never migrate old pending plans.
+    if(!resume&&threadId&&error.code==='TimeoutException'&&failed.phase==='Launching'&&
+       failed.planId&&failed.accountApplied&&failed.receipt?.planId===failed.planId&&!failed.receipt.turn){
+      failed.recoverUntil=failed.requestedAt+15*60*1000;
+    }
     try{apply(await request('status'));}catch{}
     return {ok:false,code:error.code};
   }finally{await save();}
@@ -195,6 +204,35 @@ export async function resetLaunch(state,view,request,save,expectedPlan){
   }
   await save();
   return result;
+}
+
+// A status sample may wake the original plan, never create a second switch.
+export function delayedLaunch(state,view,now=Date.now()){
+  const l=state.lastSwitch,p=view?.pending,r=l?.receipt,chats=p?.chats;
+  if(!l?.threadId||l.status!=='error'||l.errorCode!=='TimeoutException'||l.resumedAt!=null||
+     !Number.isFinite(l.requestedAt)||!Number.isFinite(l.recoverUntil)||now<l.requestedAt||
+     now>=l.recoverUntil||l.recoverUntil!==l.requestedAt+15*60*1000||
+     (l.automatic&&!state.automation?.enabled)||l.recoveryCancelled||view?.desktopConflict||
+     !p?.id||p.id!==l.planId||p.phase!=='Launching'||l.phase!=='Launching'||
+     !p.accountApplied||!l.accountApplied||r?.planId!==p.id||r.turn||
+     !Array.isArray(chats)||!chats.length||!verifiedTarget(state,view)||
+     !view.accounts.some(a=>a.current&&a.email?.toLowerCase()===p.targetEmail?.toLowerCase()))return null;
+  const group=l.batch;
+  if(group){
+    if(!l.automatic||chats.length<2||Object.keys(group).length!==chats.length||
+       !Array.isArray(r.items)||r.items.length||!group[l.threadId]||
+       new Set(chats.map(c=>c.id)).size!==chats.length||
+       new Set(chats.map(c=>c.continueMessageId)).size!==chats.length)return null;
+  }else if(!unsentLaunch(state,view))return null;
+  for(const c of chats){
+    if(!c.id||!c.originalTurnId||!c.continueMessageId||c.state!=='Pending'||
+       (group&&group[c.id]!==c.originalTurnId))return null;
+    const matches=(view.threads??[]).filter(t=>t.id===c.id);
+    // An unloaded thread is opened by the helper. It checks the original turn again before sending.
+    if(matches.length>1||matches.some(t=>t.waiting||t.status==='active'||t.lastTurnStatus==='inProgress'||
+       (t.lastTurnId&&t.lastTurnId!==c.originalTurnId)))return null;
+  }
+  return {id:l.id,threadId:l.threadId,batch:group,planId:p.id,automatic:!!l.automatic};
 }
 
 // A newer turn supersedes a queued continuation. Never treat it as a receipt.

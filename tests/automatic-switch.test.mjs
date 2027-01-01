@@ -450,3 +450,13 @@ for(const mode of ['exact','old','wrong','no-source','unknown-end','not-exhauste
  if(mode==='exact')assert.deepEqual(batches,[{a:'one',b:'two'}]);
  else assert.equal(batches.some(group=>group?.b),false);
 });
+
+test('verified launch timeout pauses without clearing the automation preference',async()=>{
+ const x=setup();
+ x.options.switchAccount=async()=>{x.state.lastSwitch={automatic:true,phase:'Launching',accountApplied:true,
+   errorCode:'TimeoutException',planId:'p',receipt:{planId:'p'},recoverUntil:now+900000,status:'error'};};
+ await automaticSwitch(x.options);
+ assert.equal(x.state.automation.enabled,true);
+ assert.equal(x.state.automation.status,'waiting');
+ assert.match(x.state.automation.message,/připojení/);
+});

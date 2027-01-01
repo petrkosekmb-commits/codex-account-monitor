@@ -10,7 +10,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {EMAILS,record,sameEmail,view,availability,weeklyLimitExhausted} from './core.mjs';
 import {Rpc} from './rpc.mjs';
 import {Switcher,bridgeInstalled} from './switcher.mjs';
-import {resetLaunch,canResetLaunch,runSwitch,reconcileIdleApply,recoverConfirmation,confirmAccountLaunch,finishAccountLaunch,unsentLaunch,newerWork,retireLaunch,finishRetiredLaunch} from './switch-flow.mjs';
+import {delayedLaunch,resetLaunch,canResetLaunch,runSwitch,reconcileIdleApply,recoverConfirmation,confirmAccountLaunch,finishAccountLaunch,unsentLaunch,newerWork,retireLaunch,finishRetiredLaunch} from './switch-flow.mjs';
 import {automaticSwitch,automaticStandby} from './automatic-switch.mjs';
 import {currentChat,continuationView,accountOnlyAllowed} from './current-chat.mjs';
 import {observeAccountHealth} from './account-health.mjs';
@@ -179,30 +179,31 @@ function publicView(){const result=view(state);
   result.available=result.available.filter(id=>!disabled(id));
   result.nextExpected=result.slots.filter(s=>s.availability.nextAt).map(s=>({id:s.id,at:s.availability.nextAt})).sort((a,b)=>a.at-b.at)[0]??null;
   result.readiness=readiness(state,{...switcherView,switching,error:switcherError},automaticAccountIds);
-  result.version='0.4.5';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
+  result.version='0.4.6';result.automaticAccountIds=automaticAccountIds;result.standby=automaticStandby(state,automaticAccountIds);result.automation=state.automation??{enabled:false,status:"off"};result.activeError=state.activeError??null;result.login=login?{id:login.id,status:login.status,url:login.url??null,message:login.message??null}:null;
   result.automationHistory=publicAutomationHistory(state.automationHistory);
   result.switcher={installed:!!switcher,ready:!!switcherView?.ready,desktop:!!switcherView?.desktop,error:switcherError,switching,
     threads:switcherView?.threads??[],pending:switcherView?.pending??null,lastSwitch:state.lastSwitch??null,history:state.switchHistory??[]};result.switcher.canReset=!switching&&canResetLaunch(switcherView);result.switcher.canSkip=!switching&&unsentLaunch(state,switcherView);result.switcher.newerWork=newerWork(state,switcherView);result.accountOnlyAllowed=!switching&&!switcherView?.pending&&!!switcherView?.desktop&&accountOnlyAllowed(switcherView?.threads);result.continuation=continuationView(switcherView?.threads,state.automation?.observedTurns);return result;}
-async function switchAccount(id,threadId,resume=false,expectedTurnId,expectedSourceEmail,batch){
+async function switchAccount(id,threadId,resume=false,expectedTurnId,expectedSourceEmail,batch,late=null){
   if(disabled(id)||!switcher||!switcherView?.ready||switching||busy||login?.bridge||login?.rpc)throw Object.assign(new Error('Přepínač není připravený nebo právě probíhá jiná operace.'),{code:'not_dispatched'});
   const slot=state.slots.find(s=>s.id===id);if(!slot?.connected)throw new Error('Nejdřív jednou přihlas vybraný účet.');
   if(resume){
     const chats=switcherView?.pending?.chats??[];
-    if(chats.length>1)throw new Error('Připravený přechod nemá jednoznačně určený chat.');
-    threadId=chats[0]?.id;
+    if(chats.length>1&&!late?.batch)throw new Error('Připravený přechod nemá jednoznačně určený chat.');
+    if(late&&late.planId!==delayedLaunch(state,switcherView)?.planId)throw new Error('Změna přechodu.');
+    threadId=late?.threadId??chats[0]?.id;
   }else if(!threadId){
     const selected=currentChat(switcherView?.threads,state.automation?.observedTurns);
     if(!selected.thread&&!accountOnlyAllowed(switcherView?.threads))throw new Error(selected.reason);
     threadId=selected.thread?.id;
   }
   const expectedPlan=resume?switcherView.pending?.id:null;
-  const beforeTurnId=resume?switcherView.pending?.chats?.[0]?.originalTurnId:switcherView?.threads?.find(t=>t.id===threadId)?.lastTurnId;
+  const beforeTurnId=resume?switcherView.pending?.chats?.find(c=>c.id===threadId)?.originalTurnId:switcherView?.threads?.find(t=>t.id===threadId)?.lastTurnId;
   if(expectedTurnId&&expectedTurnId!==beforeTurnId)throw Object.assign(new Error('Úloha se změnila.'),{code:'not_dispatched'});
   switching=true;busy=true;
   let notDispatched=false;
   try{
-    const result=await runSwitch({state,id,threadId,resume,batch,automatic:!!expectedSourceEmail&&!!expectedTurnId&&!resume,accountOnly:!threadId,save,beforeTurnId,expectedEmail:slot.email,expectedPlan,requireReceipt:true,
-      request:(method,selected)=>switcher.request(method,method==='status'?{}:{email:slot.email,threadId:selected,beforeTurnId,expectedPlan,accountOnly:!threadId,expectedSourceEmail,batch},method==='status'?10000:11*60*1000),
+    const result=await runSwitch({state,id,threadId,resume,batch,automatic:late?.automatic??(!!expectedSourceEmail&&!!expectedTurnId&&!resume),accountOnly:!threadId,save,beforeTurnId,expectedEmail:slot.email,expectedPlan,requireReceipt:true,
+      request:(method,selected)=>switcher.request(method,method==='status'?{}:{email:slot.email,threadId:selected,beforeTurnId,expectedPlan,accountOnly:!threadId,expectedSourceEmail,batch,...(late?{late:true,originalAuto:late.automatic}:{})},method==='status'?10000:11*60*1000),
       apply:result=>{switcherView=result;applySwitcherView();}});
     notDispatched=result.code==='not_dispatched';
     if(result.ok)switcherError=null;
@@ -268,6 +269,8 @@ const server=http.createServer(async(req,res)=>{
       if(typeof options.enabled!=='boolean'||options.threadId&&!/^[a-f0-9-]{36}$/i.test(options.threadId))return send(400,{error:'Neplatné nastavení automatiky.'});
       if(options.enabled&&automaticAccountIds.length<2)return send(409,{error:'Oprav výběr účtů v souboru automatic-accounts.json a restartuj monitor.'});
       if(options.enabled&&(!switcherView?.ready||!switcherView.desktop||switcherView.pending||switching||busy||login?.bridge||login?.rpc))return send(409,{error:'Nejdřív ověř spojení a dokonči připravený přechod.'});
+      if(!options.enabled&&state.lastSwitch?.automatic&&state.lastSwitch.status!=='complete')
+        state.lastSwitch.recoveryCancelled=true;
       state.automation={enabled:options.enabled,attempts:state.automation?.attempts??{},status:options.enabled?'waiting':'off'};
       await save();return send(200,{ok:true});
     }
@@ -435,8 +438,16 @@ const statusTimer=setInterval(async()=>{
     if(snapshot.ready&&switcherError==='Spojení s pomocníkem není ověřené.')switcherError=null;
     if(snapshot.desktopConflict)switcherError='Zkontroluj souběžné verze Codexu.';
     if(!login?.bridge&&!login?.rpc&&(['Launching','Closing','Applying'].includes(snapshot.pending?.phase)||state.lastSwitch?.settlingApply||state.lastSwitch?.confirmingLaunch||state.lastSwitch?.retiringLaunch)){
-      busy=true;
-      try{await reconcileLaunch();}finally{busy=false;}
+      const late=delayedLaunch(state,snapshot);
+      if(late&&!stopping&&!autoBusy&&!disabled(late.id)&&
+          (!late.automatic||automaticAccountIds.includes(late.id)&&automaticAccountIds.includes(state.lastSwitch.sourceId))){
+        // No await between the fresh snapshot and switchAccount acquiring the operation lock.
+        // runSwitch persists resumedAt before dispatch, including for a batch.
+        await switchAccount(late.id,late.threadId,true,undefined,undefined,late.batch,late);
+      }else{
+        busy=true;
+        try{await reconcileLaunch();}finally{busy=false;}
+      }
     }else if(recoverConfirmation(state,snapshot))await save();
   }catch{
     if(busy||switching||login?.bridge||login?.rpc||autoBusy||stopping)return;

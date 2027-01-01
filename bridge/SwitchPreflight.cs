@@ -33,13 +33,23 @@ internal static class SwitchPreflight
         if(!activity.Available||activity.Queued!=0||activity.PausedQueued!=0||activity.Goals!=0||activity.PausedGoals!=0||activity.QueueProblem!=null||threads.Any(t=>t.Status!="idle"||t.Waiting||t.Goal!=null||t.LastTurnStatus is not (null or "completed")))
             throw new SwitchPreconditionException("Samostatné přepnutí čeká na dokončení úloh, front a schválení.");
     }
-    internal static void Validate(string? source, string target, bool resume, AccountSwitchPlan? plan)
+    internal static bool Unsent(AccountSwitchPlan? plan,string? id,string? thread,string? original,Dictionary<string,string>? group)
+    {
+        if(plan==null||plan.Phase!=SwitchPhase.Launching||!plan.AccountApplied||string.IsNullOrEmpty(id)||plan.Id!=id||
+           string.IsNullOrEmpty(thread)||string.IsNullOrEmpty(original)||plan.Chats.Count!=(group?.Count??1)||
+           !plan.Chats.Any(c=>c.Id==thread&&c.OriginalTurnId==original)||
+           plan.Chats.Select(c=>c.Id).Distinct().Count()!=plan.Chats.Count||
+           plan.Chats.Select(c=>c.ContinueMessageId).Distinct().Count()!=plan.Chats.Count)return false;
+        return plan.Chats.All(c=>c.ResumeState==ChatResumeState.Pending&&!string.IsNullOrEmpty(c.ContinueMessageId)&&
+            !string.IsNullOrEmpty(c.OriginalTurnId)&&(group==null||group.TryGetValue(c.Id,out var prior)&&prior==c.OriginalTurnId));
+    }
+    internal static void Validate(string? source, string target, bool resume, AccountSwitchPlan? plan, bool verifiedBatch=false)
     {
         if (string.IsNullOrWhiteSpace(source))
             throw new SwitchPreconditionException("Aktivní přihlášení Codexu není ověřené. Přepnutí nebylo zahájeno.");
         if (resume)
         {
-            if (plan == null || plan.TargetAccountKey != target || plan.Chats.Count > 1)
+            if (plan == null || plan.TargetAccountKey != target || (plan.Chats.Count > 1 && !verifiedBatch))
                 throw new SwitchPreconditionException("Uložený přechod neodpovídá vybranému účtu a jednomu chatu. Pokračování nebylo odesláno.");
             if (plan.AccountApplied ? source != target : source != plan.SourceAccountKey && !(source == target && plan.Phase == SwitchPhase.Applying))
                 throw new SwitchPreconditionException("Aktivní účet se od uloženého přechodu změnil. Tento přechod nelze bezpečně obnovit.");

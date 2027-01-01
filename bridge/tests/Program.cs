@@ -86,6 +86,22 @@ foreach(var mode in new[]{"running","slow","crash","start-error","persistent"})
     }catch(TimeoutException) when(mode=="persistent"){}
     Check(launches==(mode=="running"?0:mode=="slow"?1:2)&&delays==(mode=="running"?0:1),"bounded desktop startup "+mode);
 }
+if(OperatingSystem.IsWindows()){
+    var pkg=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"WindowsApps",
+        "OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0","app","ChatGPT.exe");
+    var alt=DesktopLaunch.WindowsFallback(pkg);
+    Check(alt!=null&&alt.ArgumentList.Single()==@"shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App","fixed Windows app activation");
+    Check(DesktopLaunch.WindowsFallback(pkg.Replace("ChatGPT.exe","other.exe"))==null &&
+          DesktopLaunch.WindowsFallback(pkg.Replace("WindowsApps","Other"))==null,"no fallback for arbitrary binaries");
+}
+foreach(var aliveAfterFirst in new[]{true,false}){
+    int direct=0,alternate=0,checks=0;
+    bool running=false;
+    await DesktopLaunch.EnsureStartedAsync(()=>running,()=>{direct++;running=aliveAfterFirst;},
+        ct=>++checks<2?Task.FromException(new TimeoutException()):Task.CompletedTask,
+        ct=>Task.CompletedTask,CancellationToken.None,()=>{alternate++;running=true;});
+    Check(direct==1&&alternate==(aliveAfterFirst?0:1),"fallback only when desktop is absent");
+}
 int slowProbes=0,slowStarts=0;
 await DesktopLaunch.EnsureStartedAsync(()=>slowStarts>0,()=>slowStarts++,
     ct=>++slowProbes<3?Task.FromException(new TimeoutException()):Task.CompletedTask,

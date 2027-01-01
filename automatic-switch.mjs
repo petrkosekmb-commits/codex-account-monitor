@@ -195,6 +195,11 @@ export async function automaticSwitch({state,switcher,save,switchAccount,allowed
       changed=true;
       return pause('Přepnutí ještě nezačalo. Automatika znovu ověří účty i rozpracovanou úlohu.');
     }
+    const last=state.lastSwitch;
+    if(last?.automatic&&last.accountApplied&&last.phase==='Launching'&&last.errorCode==='TimeoutException'&&
+       last.planId&&last.receipt?.planId===last.planId&&last.recoverUntil>now&&state.automation===auto&&auto.enabled){
+      return pause('Čekám na připojení Codexu. Další přepnutí je pozastavené do ověření původního přechodu.');
+    }
     auto.enabled=false;auto.status='error';auto.message='Přepnutí nebylo ověřené. Automatika se vypnula; zkontroluj Codex a připravený přechod.';
   }
   recordAutomationDecision(state,switcher,auto.message,Date.now());

@@ -244,18 +244,27 @@ internal static class Program
                         string.Equals(a.Email,expectedEmail,StringComparison.OrdinalIgnoreCase))?.Key;
                     SwitchPreflight.ValidateSource(expectedKey,source);
                 }
-                SwitchPreflight.Validate(source,target.Key,method=="resume",Vault.Data.PendingSwitch);
+                // Late recovery is bound to the exact, still unsent durable plan.
+                bool late=method=="resume" && msg.TryGetProperty("late",out var delayed) && delayed.ValueKind==JsonValueKind.True;
+                Dictionary<string,string>? lateBatch=null;
+                if(late && msg.TryGetProperty("batch",out var savedBatch))
+                    lateBatch=savedBatch.Deserialize<Dictionary<string,string>>();
+                if(late && (!OperatingSystem.IsWindows() ||
+                   !SwitchPreflight.Unsent(Vault.Data.PendingSwitch,msg.GetProperty("expectedPlan").GetString(),
+                       msg.GetProperty("threadId").GetString(),msg.GetProperty("beforeTurnId").GetString(),lateBatch)))
+                    throw new SwitchPreconditionException("Uložené pokračování už nelze bezpečně obnovit.");
+                SwitchPreflight.Validate(source,target.Key,method=="resume",Vault.Data.PendingSwitch,lateBatch!=null);
                 var threadId=msg.TryGetProperty("threadId",out var tid)&&tid.ValueKind==JsonValueKind.String?tid.GetString():null;
                 if(method=="resume"){
                     if(!msg.TryGetProperty("expectedPlan",out var ep)||ep.GetString()!=Vault.Data.PendingSwitch?.Id)
                         throw new SwitchPreconditionException("Připravený přechod se změnil.");
-                    threadId=Vault.Data.PendingSwitch?.Chats.SingleOrDefault()?.Id;
+                    if(!late)threadId=Vault.Data.PendingSwitch?.Chats.SingleOrDefault()?.Id;
                 }
                 var accountOnly=method=="resume"?Vault.Data.PendingSwitch?.Chats.Count==0:msg.TryGetProperty("accountOnly",out var only)&&only.ValueKind==JsonValueKind.True;
                 if(accountOnly&&threadId!=null)throw new SwitchPreconditionException("Samostatné přepnutí nesmí obsahovat pokračování.");
                 await Service.CheckCredentialBackendAsync(target,ct);
                 Sessions.RestartDiscovery();await Sessions.WaitForDiscoveryAsync(ct);
-                var automatic=method=="switch"&&!accountOnly&&!string.IsNullOrEmpty(threadId)&&
+                var automatic=(late && msg.TryGetProperty("originalAuto",out var originalAuto) && originalAuto.ValueKind==JsonValueKind.True) || method=="switch"&&!accountOnly&&!string.IsNullOrEmpty(threadId)&&
                     msg.TryGetProperty("expectedSourceEmail",out var boundSource)&&boundSource.ValueKind==JsonValueKind.String;
                 if(Sessions.Threads.Any(t=>t.Waiting&&SwitchPreflight.Conflicts(t,threadId,automatic)))throw new PendingApprovalException();
                 await Service.RefreshAccountAsync(target.Key,ct);
@@ -271,7 +280,10 @@ internal static class Program
                     throw new SwitchPreconditionException("Rozpracovaná úloha se změnila. Přepnutí bylo zastaveno.");
                 var current=await Service.CurrentAccountKeyAsync(ct);
                 SwitchPreflight.ValidateSource(source,current);
-                SwitchPreflight.Validate(current,target.Key,method=="resume",Vault.Data.PendingSwitch);
+                SwitchPreflight.Validate(current,target.Key,method=="resume",Vault.Data.PendingSwitch,lateBatch!=null);
+                if(late && !SwitchPreflight.Unsent(Vault.Data.PendingSwitch,msg.GetProperty("expectedPlan").GetString(),
+                    threadId,msg.GetProperty("beforeTurnId").GetString(),lateBatch))
+                    throw new SwitchPreconditionException("Čekající přechod se změnil.");
                 Dictionary<string,string>? batch=null;
                 if(msg.TryGetProperty("batch",out var group)){
                     batch=group.Deserialize<Dictionary<string,string>>();
@@ -440,7 +452,13 @@ internal sealed class PreservingBackend:IAccountSwitchBackend
                 ()=>RuntimeLocator.IsDesktopRunning(path),
                 ()=>{using var process=Process.Start(ResolveLaunch())??throw new IOException("Codex se nespustil.");},
                 token=>Sessions.WaitForDiscoveryAsync(token),
-                async token=>{await Task.Delay(2500,token);if(!Sessions.Current.Available)Sessions.RestartDiscovery();},c);
+                async token=>{await Task.Delay(2500,token);if(!Sessions.Current.Available)Sessions.RestartDiscovery();},c,
+                ()=>{
+                    var direct=ResolveLaunch(); // validate the original plan again
+                    if(RuntimeLocator.AnyDesktopRunning(path))return;
+                    using var process=Process.Start(DesktopLaunch.WindowsFallback(path)??direct)
+                        ??throw new IOException("Systém nepotvrdil náhradní spuštění Codexu.");
+                });
             return;
         }
         await Backend.LaunchDesktopAsync(c);

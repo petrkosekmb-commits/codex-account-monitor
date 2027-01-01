@@ -1,4 +1,6 @@
-## Account Monitor 0.4.5
+## Account Monitor 0.4.6
+
+Při potížích s přímým startem balíčkové verze Codexu zkusí monitor spuštění přes Windows. Pokud spojení dorazí pozdě, monitor po dobu 15 minut od zahájení přechodu ověřuje původní plán a cílový účet. Obnoví nejvýše jednou pouze dosud neodeslaná pokračování. Při nejasném doručení nebo změně práce neposílá zprávu znovu. Ruční vypnutí automatiky má přednost.
 
 Monitor při souběhu počká na doběhnutí aktivních úloh a před přepnutím znovu ověří každý chat přerušený limitem. Po restartu ověří připravenost skupiny a uloží potvrzení pro jednotlivé chaty. Běh jiného chatu sám o sobě neruší už doložené pokračování. Při nejasném výsledku se zpráva neopakuje.
 
